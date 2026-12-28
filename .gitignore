@@ -5,6 +5,9 @@
 /bin/
 /data/
 /relay/
+# Shipped empty so Docker does not create it as root; make bf2142-certs fills it.
+/bf2142-certs/*
+!/bf2142-certs/.gitkeep
 /disc/
 /work/
 *.iso
