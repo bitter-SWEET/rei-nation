@@ -33,7 +33,43 @@ func (l *lobby) accountDetails(ctx context.Context, p *player, field string) {
 		p.client.Send(aries.Reply("userimst", nil))
 		return
 	}
-	p.client.Send(aries.Reply("user", map[string]string{"NAME": a.Name, "MAIL": a.Mail, "SPAM": "NN"}))
+	p.client.Send(aries.Reply("user", map[string]string{"NAME": a.Name, "MAIL": a.Mail, "SPAM": l.savedMailChoices(ctx, a.ID)}))
+}
+
+// mailFlags are the shared profile fields behind the two letters of SPAM: mail from EA,
+// then mail from its partners (0x34d00c). GoldenEye's account screen uses the same ones.
+var mailFlags = [2]string{"eaMailFlag", "thirdPartyMailFlag"}
+
+func mailChoices(field string) map[string]string {
+	details := map[string]string{} // Never nil, which the profile would store as JSON null.
+	spam := nameValue(field)
+	if len(spam) != len(mailFlags) || strings.Trim(spam, "YN") != "" {
+		return details
+	}
+	for i, key := range mailFlags {
+		details[key] = "0"
+		if spam[i] == 'Y' {
+			details[key] = "1"
+		}
+	}
+	return details
+}
+
+func (l *lobby) savedMailChoices(ctx context.Context, id int64) string {
+	spam := []byte("NN")
+	if l.profiles == nil {
+		return string(spam)
+	}
+	details, err := l.profiles.AccountProfile(ctx, id)
+	if err != nil {
+		l.env.Log.Warn("could not load mail choices", "account_id", id, "error_type", fmt.Sprintf("%T", err))
+	}
+	for i, key := range mailFlags {
+		if details[key] == "1" {
+			spam[i] = 'Y'
+		}
+	}
+	return string(spam)
 }
 
 // editPassword reads PASS and CHNG in edit. The disc encodes passwords only in auth, acct
@@ -60,7 +96,7 @@ func editPassword(field string) ([]byte, error) {
 func (l *lobby) editAccount(ctx context.Context, p *player, f map[string]string) {
 	name := nameValue(f["NAME"])
 	current, err := editPassword(f["PASS"])
-	if l.accounts == nil || !accountName.MatchString(name) || err != nil {
+	if l.profiles == nil || !accountName.MatchString(name) || err != nil {
 		p.client.Send(aries.Reply("editpass", nil))
 		return
 	}
@@ -74,13 +110,10 @@ func (l *lobby) editAccount(ctx context.Context, p *player, f map[string]string)
 		return
 	}
 
-	if field, present := f["MAIL"]; present {
-		address := nameValue(field)
-		if address != "" && !recoveryAddress(address) {
-			p.client.Send(aries.Reply("editmail", nil))
-			return
-		}
-		a.Mail = address
+	address := nameValue(f["MAIL"])
+	if address != "" && !recoveryAddress(address) {
+		p.client.Send(aries.Reply("editmail", nil))
+		return
 	}
 	hash := a.Hash
 	if replacement := f["CHNG"]; replacement != "" {
@@ -98,7 +131,7 @@ func (l *lobby) editAccount(ctx context.Context, p *player, f map[string]string)
 			hash = string(next)
 		}
 	}
-	changed, err := l.accounts.UpdateAccount(ctx, a, hash)
+	changed, err := l.profiles.UpdateAccountSettings(ctx, a, hash, address, mailChoices(f["SPAM"]))
 	switch {
 	case errors.Is(err, storage.ErrConflict):
 		p.client.Send(aries.Reply("editmail", nil))

@@ -105,30 +105,37 @@ func TestAccountDetails(t *testing.T) {
 	mine, other := "mine"+suffix, "other"+suffix
 	c := nascartest.Dial(t, addr)
 	for _, name := range []string{mine, other} {
-		c.Send("acct", map[string]string{"NAME": name, "PASS": pass, "MAIL": name + "@example.test"})
+		c.Send("acct", map[string]string{"NAME": name, "PASS": pass, "MAIL": name + "@example.test", "SPAM": "YN"})
 		c.Expect("acct", nil)
 	}
 	c.Send("user", map[string]string{"NAME": mine})
 	require.Empty(t, c.Expect("userimst", nil).Body, "answered before sign-in")
 
 	c.Send("auth", map[string]string{"NAME": mine, "PASS": pass})
-	c.Expect("auth", nil)
+	c.Expect("auth", map[string]string{"SPAM": "YN"})
 	c.Send("user", map[string]string{"NAME": mine})
-	c.Expect("user", map[string]string{"NAME": mine, "MAIL": mine + "@example.test", "SPAM": "NN"})
+	c.Expect("user", map[string]string{"NAME": mine, "MAIL": mine + "@example.test", "SPAM": "YN"})
 	for _, name := range []string{other, "none" + suffix, ""} {
 		c.Send("user", map[string]string{"NAME": name})
 		require.Empty(t, c.Expect("userimst", nil).Body, "answered for another account")
 	}
 
 	// The disc quotes a password with spaces and escapes %, which sign-in must then match.
-	c.Send("edit", map[string]string{"NAME": mine, "PASS": "pass", "CHNG": `"~a 50%25"`, "MAIL": "new" + suffix + "@example.test", "SPAM": "NN"})
+	c.Send("edit", map[string]string{"NAME": mine, "PASS": "pass", "CHNG": `"~a 50%25"`, "MAIL": "new" + suffix + "@example.test", "SPAM": "NY"})
 	c.Expect("edit", nil)
 	c.Send("auth", map[string]string{"NAME": mine, "PASS": pass})
 	c.Expect("authpass", nil)
 	c.Send("auth", map[string]string{"NAME": mine, "PASS": nascartest.EncodePassword(t, "~a 50%")})
 	c.Expect("auth", nil)
 	c.Send("user", map[string]string{"NAME": mine})
-	c.Expect("user", map[string]string{"MAIL": "new" + suffix + "@example.test"})
+	c.Expect("user", map[string]string{"MAIL": "new" + suffix + "@example.test", "SPAM": "NY"})
+	c.Send("edit", map[string]string{"NAME": mine, "PASS": `"~a 50%25"`})
+	c.Expect("edit", nil)
+	account, _, err := store.Account(context.Background(), mine)
+	require.NoError(t, err)
+	profile, err := store.AccountProfile(context.Background(), account.ID)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"eaMailFlag": "0", "thirdPartyMailFlag": "1"}, profile)
 }
 
 // The menu waits for rept forever, so every report is answered. Only complaints are saved.

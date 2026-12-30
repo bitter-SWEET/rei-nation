@@ -28,7 +28,8 @@ tested on the same adapter before it moved there.
 | Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. A message to someone who has blocked you is refused with a misleading text. 🧪 Voice chat invites |
 | Court passwords, Player Feedback | ✅ two PCSX2 |
 | Removing a player from a court | Not offered by the disc, see [Lobby](#lobby-rooms-and-games) |
-| Edit Account and account recovery | 🧪 automated tests |
+| Edit Account | ✅ PCSX2. 🧪 The two mail choices |
+| Account recovery | 🧪 automated tests. ✅ PCSX2: the error shown without mail settings |
 | Friends' presence from other titles | 🧪 automated tests |
 | Relay for match and voice packets | ✅ match packets between two PCSX2 on one PC. 🧪 Voice, and two separate networks |
 | `REI_NATION_RELAY=off` | 🧪 automated tests |
@@ -66,7 +67,9 @@ A command the adapter does not know is logged by name and gets no reply.
 - Edit My Account first sends `user NAME=<account>` (`0x4de680`), usually before `pers`,
   and fills its form from `NAME`, `MAIL` and `SPAM` in the reply (`0x4ddde8`, `0x34cf5c`).
   Every other menu sends `user` with `PERS`. The adapter answers `NAME` only for the account
-  signed in on that connection. The two mail choices in `SPAM` aren't stored and always read `NN`.
+  signed in on that connection. `SPAM` is two letters, `Y` or `N`: mail from EA, then from its
+  partners (`0x34d00c`). They are kept as `eaMailFlag` and `thirdPartyMailFlag` in the shared
+  account profile, which GoldenEye's account screen also uses.
 - `edit` (`0x34dfd4`) sends `NAME`, `PASS`, `CHNG`, `MAIL` and `SPAM`. The form has
   no box for the current password: `PASS` is the one used to sign in and `CHNG` is the one typed.
   Both are plain text, because the disc encodes passwords only in `auth`, `acct` and `pass`

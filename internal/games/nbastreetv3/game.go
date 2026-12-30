@@ -42,6 +42,7 @@ func Definition() title.Definition {
 				games: make(map[int]*match), nextGame: 1, started: make(map[int64]*startedMatch)}
 			l.rooms, l.nextRoom = newRooms()
 			l.accounts, _ = env.Store.(storage.AccountManagementStore)
+			l.profiles, _ = env.Store.(storage.ProfileStore)
 			l.stats, _ = env.Store.(storage.StatsStore)
 			if env.UDP[peerPort] != nil && env.AuxTCP[peerPort] != nil {
 				l.peers = newPeerRelay(env.PublicIP, env.UDP[peerPort], env.Relay, env.Log)
@@ -88,6 +89,7 @@ type lobby struct {
 	resultMu   sync.Mutex              // Serializes stat updates that keep a best game.
 	identityMu sync.Mutex              // Serializes persona selection and deletion.
 	accounts   storage.AccountManagementStore
+	profiles   storage.ProfileStore
 	stats      storage.StatsStore // Also holds the baller and settings text per persona.
 	cert       []byte
 	key        *rsa.PrivateKey

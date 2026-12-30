@@ -59,7 +59,13 @@ func (l *lobby) createAccount(ctx context.Context, c *aries.Client, f map[string
 		l.storeFailure(c, "acct", err)
 		return
 	}
-	if err := l.env.Store.CreateAccount(ctx, storage.Account{Name: name, Hash: string(hash), Mail: mail, Loc: loc}); err != nil {
+	account := storage.Account{Name: name, Hash: string(hash), Mail: mail, Loc: loc}
+	if creator, ok := l.env.Store.(storage.AccountCreator); ok {
+		_, err = creator.CreateAccountWithProfile(ctx, account, mailChoices(f["SPAM"]), func(storage.Account) error { return nil })
+	} else {
+		err = l.env.Store.CreateAccount(ctx, account)
+	}
+	if err != nil {
 		if errors.Is(err, storage.ErrConflict) {
 			c.Send(aries.Reply("acctdupl", nil))
 		} else {
@@ -98,6 +104,7 @@ func (l *lobby) authenticate(ctx context.Context, p *player, f map[string]string
 		l.storeFailure(p.client, "auth", err)
 		return
 	}
+	choices := l.savedMailChoices(ctx, a.ID)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	// One lobby socket belongs to one account, as on NASCAR.
@@ -116,7 +123,7 @@ func (l *lobby) authenticate(ctx context.Context, p *player, f map[string]string
 	}
 	p.client.Send(aries.Reply("auth", map[string]string{
 		"NAME": a.Name, "ADDR": p.client.Addr().String(), "PERSONAS": strings.Join(names, ","),
-		"LOC": a.Loc, "MAIL": a.Mail, "SPAM": "NN", "TOS": "1",
+		"LOC": a.Loc, "MAIL": a.Mail, "SPAM": choices, "TOS": "1",
 	}))
 }
 
