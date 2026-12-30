@@ -178,30 +178,6 @@ func (l *lobby) joinRoom(p *player, r *room, tag string) {
 	}
 }
 
-// kick answers PERS from a court's creator. The empty +who clears the removed player's
-// court, and the disc then shows "You have been booted from the room" (0x2db888).
-func (l *lobby) kick(p *player, f map[string]string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	target := l.online[strings.ToLower(nameValue(f["PERS"]))]
-	switch {
-	case !l.isOnline(p):
-		p.client.Send(aries.Reply("kickmaut", nil))
-	case p.room == nil || p.room.owner != p.personaID || target == p:
-		p.client.Send(aries.Reply("kickauth", nil))
-	case target == nil || target.room != p.room:
-		p.client.Send(aries.Reply("kickuusr", nil))
-	default:
-		p.client.Send(aries.Reply("kick", nil))
-		if target.game != nil && !target.game.started {
-			l.leaveGame(target)
-		}
-		l.leaveRoom(target)
-		target.client.Send(aries.Reply("+who", l.playerInfo(target)))
-		p.client.Log().Info("player removed from room", "room", p.room.id, "persona", target.persona)
-	}
-}
-
 func (l *lobby) leaveRoom(p *player) {
 	r := p.room
 	if r == nil {

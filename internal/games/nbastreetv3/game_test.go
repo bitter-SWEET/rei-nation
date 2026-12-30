@@ -588,53 +588,6 @@ func TestCourtListsItsOwnGames(t *testing.T) {
 	guest.expect("+agm", map[string]string{"IDENT": "1", "NAME": "Run It", "HOST": "Hoster", "ROOM": "2"})
 }
 
-// Only the player who made a court can remove someone from it.
-func TestCourtCreatorRemovesPlayer(t *testing.T) {
-	addr := startLobby(t)
-	host := signIn(t, addr, "host", "Hoster")
-	guest := signIn(t, addr, "guest", "Visitor")
-	host.send("room", map[string]string{"NAME": "@Harlem.Hoster", "DESC": "25"})
-	until(host, "room")
-	guest.send("move", map[string]string{"NAME": "@Harlem.Hoster"})
-	until(guest, "move")
-	kick := func(c testClient, name string) string {
-		c.send("kick", map[string]string{"PERS": name})
-		for {
-			if f := c.expect("", nil); f.Tag == "kick" {
-				return strings.TrimRight(string(f.Code[:]), "\x00")
-			}
-		}
-	}
-	if code := kick(guest, "Hoster"); code != "auth" {
-		t.Fatalf("a visitor's kick answered %q", code)
-	}
-	if code := kick(host, "Nobody"); code != "uusr" {
-		t.Fatalf("kicking a stranger answered %q", code)
-	}
-	if code := kick(host, "Visitor"); code != "" {
-		t.Fatalf("kick answered %q", code)
-	}
-	for {
-		if f := until(guest, "+who").Fields(); f["RI"] == "0" {
-			if f["RM"] != "" || f["N"] != "Visitor" {
-				t.Fatalf("removed player got %v", f)
-			}
-			break
-		}
-	}
-	if code := kick(host, "Visitor"); code != "uusr" {
-		t.Fatalf("a second kick answered %q", code)
-	}
-	// A listed court has no creator.
-	for _, c := range []testClient{host, guest} {
-		c.send("move", map[string]string{"IDENT": "2"})
-		until(c, "move")
-	}
-	if code := kick(host, "Visitor"); code != "auth" {
-		t.Fatalf("a kick from a listed court answered %q", code)
-	}
-}
-
 // A court password keeps strangers out of the court and out of its challenges.
 func TestCourtPassword(t *testing.T) {
 	addr := startLobby(t)

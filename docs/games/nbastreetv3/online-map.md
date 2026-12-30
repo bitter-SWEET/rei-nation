@@ -13,19 +13,20 @@ commands, and `+ses` carries one numbered set of fields per player.
 ## Status
 
 "Two PCSX2" means two PCSX2 copies in Sockets mode on one PC, both with the
-[patch](#crash-or-freeze-at-match-start), against an adapter built before the move
-to the current server layout.
+[patch](#crash-or-freeze-at-match-start). Sign-in, records, a World Challenge game, court
+passwords and Player Feedback were tested on the current server layout, the rest on the
+same adapter before it moved there.
 
 | Feature | Status |
 | --- | --- |
 | Accounts, personas, ballers, court creator, news pages | ✅ PCSX2 |
 | Courts, chat, challenges, View Challenges, Best Match, Play Now | ✅ two PCSX2 |
 | World Challenge, NBA Challenge, Exhibition | ✅ two PCSX2: full games, result saved once, both players back in the lobby |
-| Dunk contest | ✅ two PCSX2: World Challenge contests on courts 29 and 49. 🧪 Court 41 and Exhibition contests |
+| Dunk contest | ✅ two PCSX2: World Challenge contests on courts 29 and 49, an Exhibition contest on court 41 |
 | Records, stats screens, leaderboards | ✅ two PCSX2. Rep, balance and forfeits always show 0 |
-| Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. 🧪 Messaging someone who has blocked you, voice chat invites |
-| Court passwords, Player Feedback | 🧪 automated tests |
-| Removing a player from a court | 🧪 automated tests |
+| Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. A message to someone who has blocked you is refused with a misleading text. 🧪 Voice chat invites |
+| Court passwords, Player Feedback | ✅ two PCSX2 |
+| Removing a player from a court | Not offered by the disc, see [Lobby](#lobby-rooms-and-games) |
 | Edit Account and account recovery | 🧪 automated tests |
 | Friends' presence from other titles | 🧪 automated tests |
 | Relay for match and voice packets | ✅ match packets between two PCSX2 on one PC. 🧪 Voice, and two separate networks |
@@ -179,7 +180,7 @@ code at `0x341340`. Missing keys fall back to those defaults.
 | Stage | Client behavior | Status |
 | --- | --- | --- |
 | Subscribe | `sele ROOMS=1 MYGAME=1 USERS=1 GAMES=1 ASYNC=1` (`0x2dd81c`). NASCAR uses `ROOMS=1 USERS=1 RANKS=1 MESGS=1`. Reply fields `MORE`, `SLOTS`, `STATS`. | Read |
-| Remove a player | `kick` with `PERS` (`0x2e001c`). The menu offers it only to the player who made the court. The server answers `kickauth` to anyone else, and sends the removed player a `+who` without a room, which shows "You have been booted from the room." (`0x4d8804`, `0x2db888`). | Read |
+| Remove a player | The player menu (`useraction.const`) builds a "BOOT FROM ROOM" row that sends `kick PERS=<persona>` (`0x2e001c`), but its script only ever hides the row and uses `userIsRoomCreator` only in a trace. No menu can send `kick`, so the adapter does not answer it. | Read / live |
 | Room browser | `room`, `move`, `+rom`, `+usr`, `+who`, `+pop`. Password rooms are described under [Court passwords](#court-passwords). Rooms are named `City.Court`. `D` in `+rom` (`DESC` in `room`) is a court number the client turns into a name (`0x2e0240`): 25 is a player-made court named `@City.Persona`, 29, 41 and 49 are dunk contests, and blank reads as 0. `General.General` is a shared room the lists hide. The `BEGI.`, `ELIT.` and `HEAD.` prefixes belong to an EASO screen this lobby does not use. `R` in `+who` and `+usr` is the room number (`0x4da7b4`). | Read |
 | Async pushes | `+agm`, `+bud`, `+gam`, `+mgm`, `+msg`, `+nfo`, `+onl`, `+pas`, `+rnk`, `+ses`, `+snp`, `+sst`, `+usm`, `+usr`, `+uss`, `+ust`, `+who`. NASCAR handles only a subset. | Read |
 | Game create | `gcre` from `EASO_MATCHUP.CreateRoom`. The builder at `0x2e1d00` uses `NAME`, `MINSIZE`, `MAXSIZE`, `CUSTFLAGS`, `SYSFLAGS`, `PARAMS`, `USERPARAMS`. `PARAMS` is six 16-byte texts, then hex numbers. Number 12 is the game type, 13 the mode, 15 marks a player-made court and 16 is the court. | Live |
