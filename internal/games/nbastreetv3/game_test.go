@@ -515,6 +515,15 @@ func TestTwoPlayersRoomAndGame(t *testing.T) {
 	guest.send("mesg", map[string]string{"PRIV": "Hoster", "TEXT": "requesthome", "ATTR": "N3"})
 	guest.expect("mesg", nil)
 	host.expect("+msg", map[string]string{"N": "Visitor", "T": "requesthome", "F": "NP3"})
+	// Lobby chat goes to every player including the sender, who has already printed it.
+	for _, to := range []string{"Hoster", "Visitor"} {
+		host.send("mesg", map[string]string{"PRIV": to, "TEXT": "\"hi\"", "ATTR": "2"})
+		host.expect("mesg", nil)
+	}
+	guest.expect("+msg", map[string]string{"N": "Hoster", "T": "\"hi\"", "F": "P2"})
+	host.send("mesg", map[string]string{"PRIV": "Hoster", "TEXT": "showPlayerSelection 1", "ATTR": "N3"})
+	host.expect("mesg", nil)
+	host.expect("+msg", map[string]string{"N": "Hoster", "T": "showPlayerSelection 1", "F": "NP3"})
 	guest.send("mesg", map[string]string{"PRIV": "Nobody", "TEXT": "hi"})
 	guest.expect("mesgimst", nil)
 

@@ -103,6 +103,11 @@ commands rather than chat (`0x2d8c90`): `requesthome`, `requestneutral`,
 and `bootCommand`. The client sends these with `ATTR=N3`, so the server must relay
 private messages for two players to start a match.
 
+Chat in a challenge lobby is also private, with bit 29 (`2`). The disc sends one copy to
+every player, itself included (`0x2dac70`), and prints its own line without waiting for
+the server, so the adapter drops the copy to the sender. Commands to oneself are still
+delivered, and so is court chat, which the disc doesn't print itself (`0x329c30`).
+
 ### Court passwords
 
 `room` carries `PASS` when the creator types one (`0x2dfa68`). In `+rom`, bit 16 of `F` (the

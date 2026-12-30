@@ -12,7 +12,9 @@ const flagAlphabet = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ0123"
 const (
 	// flagPrivate marks a +msg as private; the UI then reads it as 'priv' (0x4d87e8).
 	flagPrivate = 1 << 16
-	maxChatText = 255
+	// flagGameChat marks challenge lobby chat, sent privately to each player (0x2dac70).
+	flagGameChat = 1 << 29
+	maxChatText  = 255
 )
 
 func parseFlags(s string) uint32 {
@@ -53,6 +55,10 @@ func (l *lobby) message(p *player, f map[string]string) {
 			return
 		}
 		p.client.Send(aries.Reply("mesg", nil))
+		// The sender prints its own line (0x2dad54). Match commands to oneself must still arrive.
+		if to == p && flags&flagGameChat != 0 {
+			return
+		}
 		if g := p.game; g != nil && !g.started && !g.openTo(to) {
 			g.invited[to.personaID] = true
 			to.client.Send(aries.Reply("+gam", g.record(nil)))
