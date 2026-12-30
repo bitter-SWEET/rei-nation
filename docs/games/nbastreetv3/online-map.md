@@ -22,7 +22,7 @@ tested on the same adapter before it moved there.
 | Feature | Status |
 | --- | --- |
 | Accounts, personas, ballers, court creator, Terms and Conditions | ✅ PCSX2 |
-| News page | 🧪 automated tests. In PCSX2 the first version closed without showing any text, see [Web pages](#web-pages) |
+| News page | ✅ PCSX2: opens, and R1 and L1 change the page, see [Web pages](#web-pages) |
 | Courts, chat, challenges, View Challenges, Best Match, Play Now | ✅ two PCSX2 |
 | World Challenge, NBA Challenge, Exhibition | ✅ two PCSX2: full games, result saved once, both players back in the lobby |
 | Dunk contest | ✅ two PCSX2: World Challenge contests, which count as Exhibition, and an Exhibition contest |
