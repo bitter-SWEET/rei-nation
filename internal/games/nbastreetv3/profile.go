@@ -13,8 +13,9 @@ import (
 const (
 	// maxSettings is the buffer the usld callback copies the reply body into (0x4e4190).
 	maxSettings = 1000
-	// maxBaller bounds a stored cbal body well inside one Aries frame.
-	maxBaller = 32 * 1024
+	// maxLines bounds each stored upload. A profile holds three of them (baller, court and
+	// teams), and with the stats they must fit in one Aries frame of 64 KiB.
+	maxLines = 20 * 1024
 	// Persona text blobs live in the stats table under these keys.
 	settingsKey = "settings"
 	ballerKey   = "baller"
@@ -139,11 +140,11 @@ func (l *lobby) createBaller(ctx context.Context, p *player, body string) {
 	name, id := p.persona, p.personaID
 	l.mu.Unlock()
 	baller := keepLines(body, ballerFields)
-	if id == 0 || len(baller) > maxBaller || strings.ContainsRune(baller, 0) || !strings.Contains(baller, "BVER=") {
+	if id == 0 || len(baller) > maxLines || strings.ContainsRune(baller, 0) || !strings.Contains(baller, "BVER=") {
 		p.client.Send(aries.Reply("cbalfail", nil))
 		return
 	}
-	if err := l.savePurchase(ctx, id, ballerKey, baller); err != nil {
+	if err := l.savePurchase(ctx, name, id, ballerKey, baller); err != nil {
 		l.storeFailure(p.client, "cbal", err)
 		return
 	}
@@ -153,12 +154,12 @@ func (l *lobby) createBaller(ctx context.Context, p *player, body string) {
 		return
 	}
 	p.client.Send(reply)
-	l.refreshRecord(ctx, name, id)
+	l.announceRecord(name, id)
 }
 
 // savePurchase stores a baller or court together with the Street Points it cost.
 // COST is what the player spent since the last upload (0x2e6850, 0x2e7000).
-func (l *lobby) savePurchase(ctx context.Context, persona int64, key, lines string) error {
+func (l *lobby) savePurchase(ctx context.Context, name string, persona int64, key, lines string) error {
 	l.resultMu.Lock()
 	defer l.resultMu.Unlock()
 	saved, err := l.numbers(ctx, persona)
@@ -179,7 +180,11 @@ func (l *lobby) savePurchase(ctx context.Context, persona int64, key, lines stri
 	} else if cost := atoiDefault(f["COST"], 0); cost > 0 {
 		updates = append(updates, setNumber(balanceKey, max(saved[balanceKey]-cost, 0)))
 	}
-	return l.stats.UpdateStats(ctx, gameKey, persona, updates)
+	if err := l.stats.UpdateStats(ctx, gameKey, persona, updates); err != nil {
+		return err
+	}
+	l.setRecord(name, persona, updatedTotals(saved, updates))
+	return nil
 }
 
 // saveLines stores an upload whose handler reads only the reply status: ccrt (0x2e7078),
@@ -189,13 +194,13 @@ func (l *lobby) saveLines(ctx context.Context, p *player, tag, key, required str
 	name, id := p.persona, p.personaID
 	l.mu.Unlock()
 	lines := keepLines(body, fields)
-	if id == 0 || len(lines) > maxBaller || strings.ContainsRune(lines, 0) || !strings.Contains(lines, required+"=") {
+	if id == 0 || len(lines) > maxLines || strings.ContainsRune(lines, 0) || !strings.Contains(lines, required+"=") {
 		p.client.Send(aries.Reply(tag+"fail", nil))
 		return
 	}
 	var err error
 	if key == courtKey {
-		err = l.savePurchase(ctx, id, key, lines)
+		err = l.savePurchase(ctx, name, id, key, lines)
 	} else {
 		err = l.setPersonaText(ctx, id, key, lines)
 	}
@@ -205,7 +210,7 @@ func (l *lobby) saveLines(ctx context.Context, p *player, tag, key, required str
 	}
 	p.client.Send(aries.Reply(tag, nil))
 	if key == courtKey {
-		l.refreshRecord(ctx, name, id)
+		l.announceRecord(name, id)
 	}
 }
 

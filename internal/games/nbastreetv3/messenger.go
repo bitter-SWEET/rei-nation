@@ -26,7 +26,7 @@ const (
 	maxFound       = 20
 	// introduceDelay lets the disc list an unknown inviter before the invite names them.
 	introduceDelay = time.Second
-	ackTimeout     = 2 * time.Second
+	storeTimeout   = 2 * time.Second // For store calls outside a request.
 )
 
 // The disc sends nothing during a match and then goes on without a new AUTH, so a
@@ -61,10 +61,24 @@ type messenger struct {
 type friendClient struct {
 	conn     *aries.Client
 	name     string
-	presence map[string]string // Nil until the first PSET.
-	watch    map[string]bool   // Whose presence this client gets.
-	known    map[string]bool   // Who the disc has in its roster.
-	mailable bool              // Set once both rosters are loaded.
+	presence map[string]string    // Nil until the first PSET.
+	watch    map[string]watchKind // Whose presence this client gets.
+	known    map[string]bool      // Who the disc has in its roster.
+	mailable bool                 // Set once both rosters are loaded.
+}
+
+type watchKind int
+
+const (
+	watchFriend watchKind = iota + 1 // Ends with the friendship.
+	watchDirect                      // Asked for by name (PADD) or by an invite.
+)
+
+// watchFriend keeps a direct watch, which outlives the friendship.
+func (c *friendClient) watchFriend(name string) {
+	if c.watch[name] == 0 {
+		c.watch[name] = watchFriend
+	}
 }
 
 type invite struct{ from, to string }
@@ -162,7 +176,7 @@ func (m *messenger) signIn(conn *aries.Client, f map[string]string) {
 			m.remove(prior)
 			prior.conn.CloseWithReason("replaced by Messenger sign-in")
 		}
-		user := &friendClient{conn: conn, name: name, watch: make(map[string]bool), known: make(map[string]bool)}
+		user := &friendClient{conn: conn, name: name, watch: make(map[string]watchKind), known: make(map[string]bool)}
 		m.clients[conn], m.online[name] = user, user
 	}
 	conn.ClearInitialReadDeadline()
@@ -210,21 +224,27 @@ func (m *messenger) remove(user *friendClient) {
 		return
 	}
 	delete(m.online, user.name)
+	m.endInvites(user.name, "")
+	m.publish(user.name)
+}
+
+// endInvites takes back and declines a player's invites, only those with other if it is set.
+func (m *messenger) endInvites(name, other string) {
 	for i, accepted := range m.invites {
-		if i.from != user.name && i.to != user.name {
+		sent := i.from == name && (other == "" || i.to == other)
+		received := i.to == name && (other == "" || i.from == other)
+		if !sent && !received {
 			continue
 		}
 		delete(m.invites, i)
-		if accepted {
-			continue
-		}
-		if i.from == user.name {
-			m.notifyInvite(i.to, "R", "HOST", user.name, nil)
-		} else {
-			m.notifyInvite(i.from, "D", "USER", user.name, nil)
+		switch {
+		case accepted:
+		case sent:
+			m.notifyInvite(i.to, "R", "HOST", name, nil)
+		default:
+			m.notifyInvite(i.from, "D", "USER", name, nil)
 		}
 	}
-	m.publish(user.name)
 }
 
 func (m *messenger) failed(action string, err error) {
@@ -232,7 +252,7 @@ func (m *messenger) failed(action string, err error) {
 }
 
 func (m *messenger) setPresence(user *friendClient, f map[string]string) {
-	user.presence = make(map[string]string)
+	user.presence = map[string]string{"TITL": messengerTitle}
 	for _, key := range presenceFields {
 		if v := f[key]; v != "" && wireText(v, 255) {
 			user.presence[key] = v
@@ -257,17 +277,8 @@ func (m *messenger) remotePresence(ctx context.Context, name string) {
 		return
 	}
 	for _, viewer := range m.online {
-		if !viewer.watch[name] {
-			continue
-		}
-		// The friendship may have ended in another title since the roster was loaded.
-		state, err := m.store.FriendState(ctx, viewer.name, name)
-		if err != nil {
-			m.failed("friend state", err)
-			return
-		}
-		if state == storage.FriendAccepted {
-			m.sendPresence(viewer, name)
+		if viewer.watch[name] != 0 {
+			m.pushPresence(ctx, viewer, name)
 		}
 	}
 }
@@ -275,27 +286,67 @@ func (m *messenger) remotePresence(ctx context.Context, name string) {
 // publish shares a persona's presence with everyone who watches it and with other titles.
 func (m *messenger) publish(name string) {
 	m.lobby.env.Presence.Set(gameKey, name, m.localPresence(name))
+	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+	defer cancel()
 	for _, viewer := range m.online {
-		if viewer.watch[name] {
-			m.sendPresence(viewer, name)
+		if viewer.watch[name] != 0 {
+			m.pushPresence(ctx, viewer, name)
 		}
 	}
 }
 
-func (m *messenger) sendPresence(viewer *friendClient, name string) {
-	fields := map[string]string{"USER": name, "SHOW": "DISC", "TITL": messengerTitle}
-	if local := m.localPresence(name); local != nil {
-		maps.Copy(fields, local)
-	} else if elsewhere, ok := m.lobby.env.Presence.Elsewhere(gameKey, name); ok {
-		maps.Copy(fields, elsewhere.Fields)
+// pushPresence sends a change to a viewer. Another title may have ended the friendship or
+// added a block since the watch began, and then the viewer sees the player go offline.
+func (m *messenger) pushPresence(ctx context.Context, viewer *friendClient, name string) {
+	if m.status(name) != nil {
+		allowed, err := m.mayWatch(ctx, viewer, name)
+		if err != nil {
+			m.failed("watch", err)
+			return
+		}
+		if !allowed {
+			delete(viewer.watch, name)
+			viewer.conn.Send(aries.Reply("PGET", offline(name)))
+			return
+		}
 	}
+	m.sendPresence(viewer, name)
+}
+
+func (m *messenger) mayWatch(ctx context.Context, viewer *friendClient, name string) (bool, error) {
+	if viewer.watch[name] == watchDirect {
+		return m.store.CanContact(ctx, viewer.name, name)
+	}
+	state, err := m.store.FriendState(ctx, viewer.name, name)
+	return state == storage.FriendAccepted, err
+}
+
+// status is a persona's presence here or else in another title, nil when it is offline.
+func (m *messenger) status(name string) map[string]string {
+	if local := m.localPresence(name); local != nil {
+		return local
+	}
+	if elsewhere, ok := m.lobby.env.Presence.Elsewhere(gameKey, name); ok {
+		return elsewhere.Fields
+	}
+	return nil
+}
+
+func offline(name string) map[string]string {
+	return map[string]string{"USER": name, "SHOW": "DISC", "TITL": messengerTitle}
+}
+
+func (m *messenger) sendPresence(viewer *friendClient, name string) {
+	fields := offline(name)
+	maps.Copy(fields, m.status(name))
 	viewer.conn.Send(aries.Reply("PGET", fields))
 }
 
 func (m *messenger) watchBoth(a, b string) {
 	for _, pair := range [][2]string{{a, b}, {b, a}} {
 		if viewer := m.online[pair[0]]; viewer != nil {
-			viewer.watch[pair[1]], viewer.known[pair[1]] = true, true
+			viewer.watchFriend(pair[1])
+			viewer.known[pair[1]] = true
 			m.sendPresence(viewer, pair[1])
 		}
 	}
@@ -335,7 +386,7 @@ func (m *messenger) roster(ctx context.Context, user *friendClient, f, reply map
 	if !blocked {
 		for _, friend := range friends {
 			if friend.State == storage.FriendAccepted {
-				user.watch[friend.Name] = true
+				user.watchFriend(friend.Name)
 				m.sendPresence(user, friend.Name)
 			}
 		}
@@ -343,11 +394,12 @@ func (m *messenger) roster(ctx context.Context, user *friendClient, f, reply map
 	}
 	// The disc asks for the friends first, so by now it knows who its messages are from.
 	if !user.mailable {
-		user.mailable = true
 		mail, err := m.store.Mailbox(ctx, gameKey, user.name)
 		if err != nil {
 			m.failed("mailbox", err)
+			return // The next roster request tries again.
 		}
+		user.mailable = true
 		for _, message := range mail {
 			if !message.Delivered {
 				m.deliver(user, message)
@@ -420,7 +472,7 @@ func (m *messenger) watchPlayer(ctx context.Context, user *friendClient, add boo
 		delete(user.watch, other)
 		delete(user.known, other)
 	case len(user.watch) < 2*maxFriends:
-		user.watch[other], user.known[other] = true, true
+		user.watch[other], user.known[other] = watchDirect, true
 		m.sendPresence(user, other)
 	}
 }
@@ -435,9 +487,12 @@ func (m *messenger) changeRoster(ctx context.Context, user *friendClient, tag st
 	var err error
 	switch {
 	case tag == "RADD" && blocked, tag == "RRSP" && answer == "B":
-		_, err = m.store.ChangeBuddy(ctx, user.name, other, "block")
+		if _, err = m.store.ChangeBuddy(ctx, user.name, other, "block"); err != nil {
+			break
+		}
+		m.endInvites(user.name, other)
 		m.forget(user.name, other)
-		if tag == "RRSP" && err == nil {
+		if tag == "RRSP" {
 			m.notifyRoster(user.name, other, "A", "") // Redraws the list, as for an accepted request.
 		}
 	case tag == "RDEL" && blocked:
@@ -470,8 +525,9 @@ func (m *messenger) changeRoster(ctx context.Context, user *friendClient, tag st
 			m.forget(user.name, other)
 		}
 	default: // RDEM takes back a request and RDEL ends a friendship.
-		_, err = m.store.ChangeBuddy(ctx, user.name, other, "remove")
-		m.forget(user.name, other)
+		if _, err = m.store.ChangeBuddy(ctx, user.name, other, "remove"); err == nil {
+			m.forget(user.name, other)
+		}
 	}
 	if err != nil {
 		if !errors.Is(err, storage.ErrFriendUnavailable) && !errors.Is(err, storage.ErrBlockUnavailable) {
@@ -508,9 +564,8 @@ func (m *messenger) notifyRoster(to, about, change, attr string) {
 	}
 }
 
-// notifyRefused tells the sender about a block. The disc has no text for it: SENDfull says the
-// inbox is full and any other error says the service may be down. NOREPLY makes the sender
-// the disc's own "EA Admin" contact (0x4e60a8, 0x307a68).
+// notifyRefused tells the sender about a block, because the disc has no error text for one.
+// NOREPLY shows it as from "EA Admin", see "Messenger" in online-map.md.
 func (m *messenger) notifyRefused(user *friendClient, names []string) {
 	stamp := strconv.FormatInt(time.Now().Unix(), 10)
 	for _, name := range names {
@@ -574,7 +629,7 @@ func (m *messenger) deliver(to *friendClient, mail storage.Mail) {
 	to.conn.SendAfter(aries.Reply("RECV", map[string]string{
 		"USER": mail.From, "TYPE": mail.Kind, "BODY": mail.Body, "TIME": stamp, "SECS": stamp,
 	}), func() {
-		ctx, cancel := context.WithTimeout(context.Background(), ackTimeout)
+		ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
 		defer cancel()
 		if err := m.store.AckMail(ctx, gameKey, mail.To, mail.ID); err != nil {
 			m.failed("acknowledge", err)
@@ -612,13 +667,20 @@ func (m *messenger) sendInvite(ctx context.Context, user *friendClient, f map[st
 		return ""
 	}
 	// The disc drops an invite from anyone outside its roster, so list the inviter without a flag first.
-	to.known[user.name], to.watch[user.name] = true, true
+	to.known[user.name], to.watch[user.name] = true, watchDirect
 	to.conn.Send(aries.Reply("ROST", map[string]string{"ID": "0", "USER": user.name, "GROUP": "", "ATTR": ""}))
 	m.sendPresence(to, user.name)
 	time.AfterFunc(introduceDelay, func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
-		if accepted, open := m.invites[i]; open && !accepted {
+		if accepted, open := m.invites[i]; !open || accepted {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
+		defer cancel()
+		if allowed, err := m.store.CanContact(ctx, i.from, other); err != nil {
+			m.failed("contact", err)
+		} else if allowed {
 			m.notifyInvite(other, "I", "HOST", i.from, f)
 		}
 	})
@@ -626,9 +688,9 @@ func (m *messenger) sendInvite(ctx context.Context, user *friendClient, f map[st
 }
 
 func (m *messenger) answerInvite(ctx context.Context, user *friendClient, f map[string]string) string {
-	other, _ := m.find(ctx, user, f["USER"])
+	other, allowed := m.contact(ctx, user, f["USER"])
 	i := invite{other, user.name}
-	if _, open := m.invites[i]; !open {
+	if _, open := m.invites[i]; !open || f["ANSW"] == "Y" && !allowed {
 		return "user"
 	}
 	user.conn.Log().Info("invite answered", "accepted", f["ANSW"] == "Y")

@@ -95,6 +95,23 @@ func TestAccountEditAndRecovery(t *testing.T) {
 	require.Empty(t, messages, "unknown account produced email")
 }
 
+// Accounts imported from TSFP keep their old password hash.
+func TestMigratedAccountSignsInAndEdits(t *testing.T) {
+	store, suffix := pgtest.Open(t)
+	name := "tsfp" + suffix
+	require.NoError(t, store.CreateAccount(context.Background(), storage.Account{Name: name, Loc: "enUS",
+		Hash: "tsfp-pbkdf2-sha256$200000$ABEiM0RVZneImaq7zN3u/w$zIxkCkk8EKxKh6AIEb2p1UqdDFhzgSdke893n+kliMU"}))
+	c := nascartest.Dial(t, serve(t, store, nil))
+	c.Send("auth", map[string]string{"NAME": name, "PASS": nascartest.EncodePassword(t, "wrong")})
+	c.Expect("authpass", nil)
+	c.Send("auth", map[string]string{"NAME": name, "PASS": nascartest.EncodePassword(t, "game-pass")})
+	c.Expect("auth", nil)
+	c.Send("edit", map[string]string{"NAME": name, "PASS": "game-pass", "CHNG": "changed"})
+	c.Expect("edit", nil)
+	c.Send("auth", map[string]string{"NAME": name, "PASS": nascartest.EncodePassword(t, "changed")})
+	c.Expect("auth", nil)
+}
+
 // Edit My Account asks for the account by NAME before a persona is chosen. The reply holds
 // the email address, so nobody else may read it.
 func TestAccountDetails(t *testing.T) {

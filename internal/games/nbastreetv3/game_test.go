@@ -16,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/protocol/aries"
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/protocol/ssl2/ssl2test"
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/storage"
@@ -32,7 +35,10 @@ type testStore struct {
 	texts    map[string]string
 	numbers  map[string]int
 	social   testSocial
-	slow     atomic.Int64 // Nanoseconds each UpdateStats takes.
+	// saveMatch, when set, runs before each match is saved and can refuse it.
+	saveMatch atomic.Pointer[func() error]
+	noMailbox atomic.Bool
+	noBuddies atomic.Bool
 }
 
 type testPersona struct {
@@ -88,7 +94,6 @@ func (s *testStore) Personas(_ context.Context, account int64) ([]storage.Person
 }
 
 func (s *testStore) UpdateStats(_ context.Context, title string, persona int64, updates []storage.StatUpdate) error {
-	time.Sleep(time.Duration(s.slow.Load()))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, u := range updates {
@@ -104,6 +109,20 @@ func (s *testStore) UpdateStats(_ context.Context, title string, persona int64, 
 			n += s.numbers[key]
 		}
 		s.numbers[key] = n
+	}
+	return nil
+}
+
+func (s *testStore) UpdateMatchStats(ctx context.Context, title string, players []storage.PersonaUpdates) error {
+	if hook := s.saveMatch.Load(); hook != nil {
+		if err := (*hook)(); err != nil {
+			return err
+		}
+	}
+	for _, p := range players {
+		if err := s.UpdateStats(ctx, title, p.Persona, p.Updates); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -184,9 +203,7 @@ func startLobby(t *testing.T) string {
 func startLobbyRuntime(t *testing.T) (string, *lobby) {
 	t.Helper()
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(context.Background())
 	h := Definition().New(title.Env{
 		PublicIP: netip.MustParseAddr("127.0.0.1"), Info: Definition().Info, Store: newTestStore(),
@@ -196,18 +213,14 @@ func startLobbyRuntime(t *testing.T) (string, *lobby) {
 	go func() { done <- aries.Serve(ctx, ln, h) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
+		assert.NoError(t, <-done)
 	})
 	return ln.Addr().String(), h.(*lobby)
 }
 
 func dial(t *testing.T, addr string) testClient {
 	c, err := net.DialTimeout("tcp4", addr, 3*time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { c.Close() })
 	return testClient{t, c}
 }
@@ -220,9 +233,7 @@ func (c testClient) send(tag string, f map[string]string) {
 func (c testClient) sendFrame(f aries.Frame) {
 	c.t.Helper()
 	c.c.SetWriteDeadline(time.Now().Add(3 * time.Second))
-	if err := f.Write(c.c); err != nil {
-		c.t.Fatal(err)
-	}
+	require.NoError(c.t, f.Write(c.c))
 }
 
 // read skips the server's ~png heartbeat, which bcrypt under -race can outlast.
@@ -241,21 +252,17 @@ func (c testClient) read() (aries.Frame, error) {
 func (c testClient) expect(tag string, fields map[string]string) aries.Frame {
 	c.t.Helper()
 	f, err := c.read()
-	if err != nil {
-		c.t.Fatalf("waiting for %s: %v", tag, err)
-	}
+	require.NoError(c.t, err, "waiting for %s", tag)
 	name := f.Tag
 	if f.Code != [4]byte{} {
 		name += string(f.Code[:])
 	}
-	if tag != "" && name != tag {
-		c.t.Fatalf("got %s, want %s", name, tag)
+	if tag != "" {
+		require.Equal(c.t, tag, name)
 	}
 	got := f.Fields()
 	for k, v := range fields {
-		if got[k] != v {
-			c.t.Fatalf("%s %s=%q, want %q", tag, k, got[k], v)
-		}
+		require.Equal(c.t, v, got[k], "%s %s", tag, k)
 	}
 	return f
 }
@@ -274,9 +281,7 @@ func TestStartupMatchesRetailOrder(t *testing.T) {
 	// LobbyApi caches the new7 body as its config record (0x4d6d98).
 	c.send("news", map[string]string{"NAME": "7"})
 	conf := c.expect("newsnew7", map[string]string{"TSTT": "30", "KEYPT": "20", "MAX_PAUSE": "3", "STARTING_REP": "100"})
-	if strings.Contains(conf.Body, "BUDDY_SERVER") {
-		t.Fatal("advertised Messenger without a Messenger service")
-	}
+	require.NotContains(t, conf.Body, "BUDDY_SERVER", "advertised Messenger without a Messenger service")
 }
 
 func TestAccountPersonaAndLobbyEntry(t *testing.T) {
@@ -303,9 +308,7 @@ func TestAccountPersonaAndLobbyEntry(t *testing.T) {
 
 	c.send("pers", map[string]string{"PERS": "\"Big Man\""})
 	pers := c.expect("pers", map[string]string{"PERS": "Big Man", "IDLE": "100000"})
-	if len(pers.Fields()["LKEY"]) != 64 {
-		t.Fatal("persona selection returned no lobby key")
-	}
+	require.Len(t, pers.Fields()["LKEY"], 64)
 	c.sendFrame(aries.Frame{Tag: "sele", Body: "ROOMS=1 MYGAME=1 USERS=1 GAMES=1 ASYNC=1"})
 	c.expect("sele", map[string]string{})
 	for i, r := range defaultRooms {
@@ -314,34 +317,26 @@ func TestAccountPersonaAndLobbyEntry(t *testing.T) {
 
 	// The lobby loads its own profile and saved settings right after pers.
 	c.send("gpro", map[string]string{"PERS": "\"big man\""})
-	if f := c.expect("gpro", map[string]string{"PERS": "Big Man", "STAT": recordText(map[string]int{repKey: startingRep})}); strings.Contains(f.Body, "BVER") {
-		t.Fatal("new persona already has a baller")
-	}
+	f := c.expect("gpro", map[string]string{"PERS": "Big Man", "STAT": recordText(map[string]int{repKey: startingRep})})
+	require.NotContains(t, f.Body, "BVER", "a new persona already has a baller")
 	c.send("gpro", map[string]string{"PERS": "Nobody"})
 	c.expect("gproimst", nil)
 	c.sendFrame(aries.Frame{Tag: "usld"})
-	if f := c.expect("usld", nil); f.Body != "" {
-		t.Fatalf("new persona loaded settings %q", f.Body)
-	}
+	require.Empty(t, c.expect("usld", nil).Body, "settings of a new persona")
 	c.sendFrame(aries.Frame{Tag: "ussv", Body: "CTRL=2"})
 	c.expect("ussv", nil)
 	c.sendFrame(aries.Frame{Tag: "usld"})
-	if f := c.expect("usld", nil); f.Body != "CTRL=2" {
-		t.Fatalf("usld returned %q after ussv", f.Body)
-	}
+	require.Equal(t, "CTRL=2", c.expect("usld", nil).Body)
 
 	// The game asks for a baller when gpro returns none, then reads it back.
 	c.send("gbal", nil)
 	c.expect("gbalimst", nil)
 	baller := "BVER=3\nRECIPE=$0a0b\nBDATA=%22Big%20Man%22\nBLOCK=!abc~\nATTR0=5"
 	c.sendFrame(aries.Frame{Tag: "cbal", Body: baller + "\nJUNK=1"})
-	if f := c.expect("cbal", map[string]string{"BVER": "3", "BLOCK": "!abc~"}); strings.Contains(f.Body, "JUNK") {
-		t.Fatal("cbal echoed a field that is not part of the baller")
-	}
+	f = c.expect("cbal", map[string]string{"BVER": "3", "BLOCK": "!abc~"})
+	require.NotContains(t, f.Body, "JUNK", "cbal echoed a field that is not part of the baller")
 	c.send("gbal", nil)
-	if f := c.expect("gbal", nil); f.Body != baller {
-		t.Fatalf("gbal returned %q", f.Body)
-	}
+	require.Equal(t, baller, c.expect("gbal", nil).Body)
 	c.send("gpro", map[string]string{"PERS": "Big Man"})
 	c.expect("gpro", map[string]string{"RECIPE": "$0a0b", "ATTR0": "5"})
 	c.send("uatr", map[string]string{"HWFLAG": "1", "HWMASK": "1"})
@@ -353,9 +348,8 @@ func TestAccountPersonaAndLobbyEntry(t *testing.T) {
 	d.expect("auth", nil)
 	d.send("pers", map[string]string{"PERS": "Big Man"})
 	d.expect("pers", map[string]string{"PERS": "Big Man"})
-	if f, err := c.read(); err == nil {
-		t.Fatalf("replaced lobby socket stayed open: %s %q", f.Tag, f.Body)
-	}
+	_, err := c.read()
+	require.Error(t, err, "the replaced lobby socket stayed open")
 }
 
 func TestSeleBeforePersonaListsNothing(t *testing.T) {
@@ -365,17 +359,13 @@ func TestSeleBeforePersonaListsNothing(t *testing.T) {
 	c.send("onln", nil)
 	c.expect("onln", nil)
 	c.send("news", map[string]string{"NAME": "1"})
-	if news := c.expect("newsnew1", nil); !strings.Contains(news.Body, "NBA Street V3") {
-		t.Fatal("online news missing")
-	}
+	require.Contains(t, c.expect("newsnew1", nil).Body, "NBA Street V3")
 }
 
 // The secure server entry and the plain lobby share one listener implementation.
 func TestLobbyAcceptsPlainAndSSL(t *testing.T) {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	def := Definition()
 	h := def.New(title.Env{
 		PublicIP: netip.MustParseAddr("127.0.0.1"), Info: Definition().Info, Store: newTestStore(),
@@ -386,9 +376,7 @@ func TestLobbyAcceptsPlainAndSSL(t *testing.T) {
 	go func() { done <- def.Serve(ctx, ln, h) }()
 	t.Cleanup(func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
+		assert.NoError(t, <-done)
 	})
 
 	plain := dial(t, ln.Addr().String())
@@ -398,9 +386,7 @@ func TestLobbyAcceptsPlainAndSSL(t *testing.T) {
 	raw := dial(t, ln.Addr().String())
 	raw.c.SetDeadline(time.Now().Add(5 * time.Second))
 	secure, err := ssl2test.Dial(raw.c)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	raw.c.SetDeadline(time.Time{})
 	c := testClient{t, secure}
 	c.send("@tic", map[string]string{"TIC": "RC4+MD5-V2"})
@@ -412,27 +398,20 @@ func TestLobbyAcceptsPlainAndSSL(t *testing.T) {
 // The create-account flow shows the TOS_URL document before it sends acct.
 func TestConfigPointsMenusAtWebDocuments(t *testing.T) {
 	web, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer web.Close()
 	l := Definition().New(title.Env{
 		PublicIP: netip.MustParseAddr("192.0.2.10"), Info: Definition().Info, Store: newTestStore(),
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AuxTCP: map[uint16]net.Listener{webPort: web},
 	}).(*lobby)
-	if got := l.configSettings()["TOS_URL"]; got != "http://192.0.2.10:21080/tos.txt" {
-		t.Fatalf("TOS_URL = %q", got)
-	}
+	require.Equal(t, "http://192.0.2.10:21080/tos.txt", l.configSettings()["TOS_URL"], "TOS_URL")
 	rec := httptest.NewRecorder()
 	l.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/tos.txt", nil))
-	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "%{ CMD=news\nTITLE=Terms of Service\n%}\n") {
-		t.Fatalf("TOS document: %d %q", rec.Code, rec.Body.String())
-	}
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.True(t, strings.HasPrefix(rec.Body.String(), "%{ CMD=news\nTITLE=Terms of Service\n%}\n"), rec.Body.String())
 	rec = httptest.NewRecorder()
 	l.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/other", nil))
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("unknown document returned %d", rec.Code)
-	}
+	require.Equal(t, http.StatusNotFound, rec.Code)
 }
 
 // The page screen closes without text unless the page has one CMD block, under
@@ -440,18 +419,96 @@ func TestConfigPointsMenusAtWebDocuments(t *testing.T) {
 func TestWebDocumentsHaveACommandBlock(t *testing.T) {
 	for path, body := range webDocuments {
 		block, text, ok := strings.Cut(body, "%}")
-		if !ok || !strings.HasPrefix(block, "%{ CMD=news\n") || len(block) >= 0x400 {
-			t.Errorf("%s has no usable command block: %q", path, body)
-		}
-		if strings.TrimSpace(text) == "" || strings.Contains(text, "%{") {
-			t.Errorf("%s has no usable text: %q", path, text)
-		}
+		assert.True(t, ok && strings.HasPrefix(block, "%{ CMD=news\n") && len(block) < 0x400, "%s has no usable command block: %q", path, body)
+		assert.NotEmpty(t, strings.TrimSpace(text), path)
+		assert.NotContains(t, text, "%{", path)
 	}
 	for _, want := range []string{"Rep", "Street Points", "Quitting", "pause"} {
-		if !strings.Contains(webDocuments["/news.txt"], want) {
-			t.Errorf("the news does not explain %q", want)
+		assert.Contains(t, webDocuments["/news.txt"], want)
+	}
+}
+
+func TestLargestProfileFitsOneFrame(t *testing.T) {
+	t.Parallel()
+	c := signIn(t, startLobby(t), "host", "Hoster")
+	for _, upload := range []struct{ tag, head string }{{"cbal", "BVER=1\nBDATA="}, {"ccrt", "COURT="}, {"ctms", "TEAMS="}} {
+		c.sendFrame(aries.Frame{Tag: upload.tag, Body: upload.head + strings.Repeat("x", maxLines)})
+		c.expect(upload.tag+"fail", nil)
+		c.sendFrame(aries.Frame{Tag: upload.tag, Body: upload.head + strings.Repeat("x", maxLines-len(upload.head))})
+		c.expect(upload.tag, nil)
+	}
+	c.send("gpro", map[string]string{"PERS": "Hoster"})
+	require.Greater(t, len(c.expect("gpro", nil).Body), 3*maxLines)
+}
+
+// Others in the court must hear that a player left before the name and ID change.
+func TestChangingPersonaLeavesTheCourt(t *testing.T) {
+	t.Parallel()
+	addr := startLobby(t)
+	host := signIn(t, addr, "host", "Hoster")
+	guest := signIn(t, addr, "guest", "Visitor")
+	enter := func(c testClient) {
+		c.send("move", map[string]string{"IDENT": "2"})
+		until(c, "move")
+	}
+	left := func() {
+		t.Helper()
+		for {
+			if f := until(host, "+usr").Fields(); f["N"] == "" {
+				require.Equal(t, "2", f["I"])
+				return
+			}
 		}
 	}
+	enter(host)
+	enter(guest)
+	guest.send("cper", map[string]string{"PERS": "Second"})
+	until(guest, "cper")
+	guest.send("pers", map[string]string{"PERS": "Second"})
+	until(guest, "pers")
+	left()
+	guest.send("pers", map[string]string{"PERS": "Visitor"})
+	until(guest, "pers")
+	enter(guest)
+	signBackIn(t, addr, "guest", "Visitor")
+	left()
+}
+
+// Silent sockets must not outlive the listener or grow without a limit.
+func TestSilentSocketsEndWithTheListener(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	s := newSniffer(ln, slog.New(slog.DiscardHandler))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- s.run(ctx) }()
+	waiting := func() int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.pending)
+	}
+	silent := dial(t, ln.Addr().String())
+	require.Eventually(t, func() bool { return waiting() == 1 }, 3*time.Second, time.Millisecond)
+	s.mu.Lock()
+	for range maxUnclassified - 1 {
+		near, far := net.Pipe()
+		defer far.Close()
+		s.pending[near] = true
+	}
+	s.mu.Unlock()
+	_, err = dial(t, ln.Addr().String()).read()
+	require.Error(t, err, "a socket over the limit stayed open")
+	cancel()
+	select {
+	case err := <-done:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		require.Fail(t, "the listener still waits for a silent socket")
+	}
+	_, err = silent.read()
+	require.Error(t, err)
 }
 
 func signIn(t *testing.T, addr, account, persona string) testClient {
@@ -491,18 +548,14 @@ func TestTwoPlayersRoomAndGame(t *testing.T) {
 			f := c.expect("", nil)
 			switch f.Tag {
 			case "+who":
-				if f.Fields()["N"] != self {
-					t.Fatalf("+who for %q", f.Fields()["N"])
-				}
+				require.Equal(t, self, f.Fields()["N"], "+who")
 			case "+usr":
 				listed[f.Fields()["N"]] = true
 			default:
-				t.Fatalf("unexpected %s", f.Tag)
+				require.Fail(t, "unexpected frame", f.Tag)
 			}
 		}
-		if !listed["Hoster"] || !listed["Visitor"] {
-			t.Fatalf("room list = %v", listed)
-		}
+		require.Equal(t, map[string]bool{"Hoster": true, "Visitor": true}, listed)
 	}
 
 	host.send("gcre", map[string]string{"NAME": "Run It", "PARAMS": "1,2,3", "MINSIZE": "2", "MAXSIZE": "2",
@@ -607,9 +660,7 @@ func TestCourtListsItsOwnGames(t *testing.T) {
 	}
 	for guest.expect("", nil).Tag != "+gam" {
 	}
-	if f := enter(guest, "3"); f["NAME"] != "" {
-		t.Fatalf("another court listed game %q", f["NAME"])
-	}
+	require.Empty(t, enter(guest, "3")["NAME"], "game listed in another court")
 	for guest.expect("", nil).Tag != "+usr" {
 	}
 	guest.send("move", map[string]string{"IDENT": "2"})
@@ -638,34 +689,22 @@ func TestCourtCreatorRemovesPlayer(t *testing.T) {
 			}
 		}
 	}
-	if code := kick(guest, "Hoster"); code != "auth" {
-		t.Fatalf("a visitor's kick answered %q", code)
-	}
-	if code := kick(host, "Nobody"); code != "uusr" {
-		t.Fatalf("kicking a stranger answered %q", code)
-	}
-	if code := kick(host, "Visitor"); code != "" {
-		t.Fatalf("kick answered %q", code)
-	}
+	require.Equal(t, "auth", kick(guest, "Hoster"), "a visitor's kick")
+	require.Equal(t, "uusr", kick(host, "Nobody"), "kicking a stranger")
+	require.Equal(t, "", kick(host, "Visitor"), "kick")
 	for {
 		if f := until(guest, "+who").Fields(); f["RI"] == "0" {
-			if f["RM"] != "" || f["N"] != "Visitor" {
-				t.Fatalf("removed player got %v", f)
-			}
+			require.Equal(t, []string{"", "Visitor"}, []string{f["RM"], f["N"]}, "the removed player's +who")
 			break
 		}
 	}
-	if code := kick(host, "Visitor"); code != "uusr" {
-		t.Fatalf("a second kick answered %q", code)
-	}
+	require.Equal(t, "uusr", kick(host, "Visitor"), "a second kick")
 	// A listed court has no creator.
 	for _, c := range []testClient{host, guest} {
 		c.send("move", map[string]string{"IDENT": "2"})
 		until(c, "move")
 	}
-	if code := kick(host, "Visitor"); code != "auth" {
-		t.Fatalf("a kick from a listed court answered %q", code)
-	}
+	require.Equal(t, "auth", kick(host, "Visitor"), "a kick from a listed court")
 }
 
 // A court password keeps strangers out of the court and out of its challenges.
@@ -679,19 +718,14 @@ func TestCourtPassword(t *testing.T) {
 		return strings.TrimRight(string(f.Code[:]), "\x00")
 	}
 	court := map[string]string{"NAME": "@Harlem.Hoster", "DESC": "25", "PASS": "ab12"}
-	if got := code(host, "room", court); got != "" {
-		t.Fatalf("room answered %q", got)
-	}
+	require.Equal(t, "", code(host, "room", court), "room")
 	var ident string
 	for {
 		if f := until(guest, "+rom").Fields(); f["N"] == "@Harlem.Hoster" {
-			if ident = f["I"]; f["F"] != "AP" {
-				t.Fatalf("a court with a password was listed with flags %q", f["F"])
-			}
+			ident = f["I"]
+			require.Equal(t, "AP", f["F"], "flags of a court with a password")
 			for _, value := range f {
-				if strings.Contains(value, "ab12") {
-					t.Fatal("the court list holds the password")
-				}
+				require.NotContains(t, value, "ab12", "the court list holds the password")
 			}
 			break
 		}
@@ -701,53 +735,31 @@ func TestCourtPassword(t *testing.T) {
 		if pass != "" {
 			fields["PASS"] = pass
 		}
-		if got := code(guest, "move", fields); got != "pass" {
-			t.Fatalf("move with password %q answered %q", pass, got)
-		}
+		require.Equal(t, "pass", code(guest, "move", fields), "move with password %q", pass)
 	}
 
 	// The court's challenge is missing from every list outside it.
-	if got := code(host, "gcre", map[string]string{"NAME": "Run It", "MINSIZE": "2", "MAXSIZE": "2", "PARAMS": "Hoster,,,,,,-1,-1,-1,-1,-1,-1,,2,1,1,1,1,0,0\n"}); got != "" {
-		t.Fatalf("gcre answered %q", got)
-	}
+	require.Equal(t, "", code(host, "gcre", map[string]string{"NAME": "Run It", "MINSIZE": "2", "MAXSIZE": "2", "PARAMS": "Hoster,,,,,,-1,-1,-1,-1,-1,-1,,2,1,1,1,1,0,0\n"}), "gcre")
 	count := func() string {
 		guest.send("gsea", map[string]string{"START": "0", "COUNT": "50"})
 		return until(guest, "gsea").Fields()["COUNT"]
 	}
-	if n := count(); n != "0" {
-		t.Fatalf("an outsider found %s games", n)
-	}
-	if got := code(guest, "gjoi", map[string]string{"NAME": "Run It"}); got != "pass" {
-		t.Fatalf("an outsider's gjoi answered %q", got)
-	}
+	require.Equal(t, "0", count(), "games an outsider found")
+	require.Equal(t, "pass", code(guest, "gjoi", map[string]string{"NAME": "Run It"}), "an outsider's gjoi")
 	best := map[string]string{"SIZE": "2", "OPTIMATCH": "1", "GAMETYPE": "0", "GAMEMODE": "0"}
-	if got := code(guest, "gqwk", best); got != "ugam" {
-		t.Fatalf("an outsider's Best Match answered %q", got)
-	}
+	require.Equal(t, "ugam", code(guest, "gqwk", best), "an outsider's Best Match")
 
 	// A challenge sent to a friend outside the court carries the game first.
 	host.send("mesg", map[string]string{"PRIV": "Visitor", "TEXT": "challenge", "ATTR": "N3"})
-	if f := until(guest, "+gam").Fields(); f["NAME"] != "Run It" {
-		t.Fatalf("challenged friend got %v", f)
-	}
+	require.Equal(t, "Run It", until(guest, "+gam").Fields()["NAME"], "the challenged friend's game")
 	until(guest, "+msg")
-	if got := code(guest, "gjoi", map[string]string{"NAME": "Run It"}); got != "" {
-		t.Fatalf("a challenged friend's gjoi answered %q", got)
-	}
-	if got := code(guest, "glea", map[string]string{"NAME": "Run It"}); got != "" {
-		t.Fatalf("glea answered %q", got)
-	}
+	require.Equal(t, "", code(guest, "gjoi", map[string]string{"NAME": "Run It"}), "a challenged friend's gjoi")
+	require.Equal(t, "", code(guest, "glea", map[string]string{"NAME": "Run It"}), "glea")
 
-	if got := code(guest, "move", map[string]string{"IDENT": ident, "PASS": "ab12"}); got != "" {
-		t.Fatalf("move with the right password answered %q", got)
-	}
+	require.Equal(t, "", code(guest, "move", map[string]string{"IDENT": ident, "PASS": "ab12"}), "move with the right password")
 	// The disc sends no password when the creator comes back.
-	if got := code(host, "move", map[string]string{"IDENT": "2"}); got != "" {
-		t.Fatalf("move answered %q", got)
-	}
-	if got := code(host, "move", map[string]string{"IDENT": ident}); got != "" {
-		t.Fatalf("the creator's return answered %q", got)
-	}
+	require.Equal(t, "", code(host, "move", map[string]string{"IDENT": "2"}), "move")
+	require.Equal(t, "", code(host, "move", map[string]string{"IDENT": ident}), "the creator's return")
 }
 
 // Best Match asks for one kind of game. Play Now takes only NBA Challenges.
@@ -775,22 +787,17 @@ func TestQuickGameJoinsRequestedKind(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ gameType, mode, want string }{{"1", "2", "Dunks"}, {"0", "1", "NBA"}, {"0", "0", "World"}} {
-		if f := quick(map[string]string{"OPTIMATCH": "1", "GAMETYPE": tc.gameType, "GAMEMODE": tc.mode}).Fields(); f["NAME"] != tc.want {
-			t.Fatalf("type %s mode %s joined %q, want %q", tc.gameType, tc.mode, f["NAME"], tc.want)
-		}
+		f := quick(map[string]string{"OPTIMATCH": "1", "GAMETYPE": tc.gameType, "GAMEMODE": tc.mode}).Fields()
+		require.Equal(t, tc.want, f["NAME"], "type %s mode %s", tc.gameType, tc.mode)
 		guest.send("glea", nil)
 		for guest.expect("", nil).Tag != "glea" {
 		}
 	}
-	if r := quick(map[string]string{"OPTIMATCH": "1", "GAMETYPE": "0", "GAMEMODE": "2"}); r.Fields()["NAME"] != "" {
-		t.Fatalf("no Exhibition is open, but joined %q", r.Fields()["NAME"])
-	}
-	if f := quick(map[string]string{"SIZE": "2", "OPTIMATCH": "0"}).Fields(); f["NAME"] != "NBA" {
-		t.Fatalf("Play Now joined %q, want the NBA Challenge", f["NAME"])
-	}
-	if r := quick(map[string]string{"SIZE": "2", "OPTIMATCH": "0"}); r.Fields()["NAME"] != "" {
-		t.Fatalf("no NBA Challenge has a free slot, but Play Now joined %q", r.Fields()["NAME"])
-	}
+	exhibitions := map[string]string{"OPTIMATCH": "1", "GAMETYPE": "0", "GAMEMODE": "2"}
+	require.Empty(t, quick(exhibitions).Fields()["NAME"], "no Exhibition is open")
+	playNow := map[string]string{"SIZE": "2", "OPTIMATCH": "0"}
+	require.Equal(t, "NBA", quick(playNow).Fields()["NAME"], "Play Now")
+	require.Empty(t, quick(playNow).Fields()["NAME"], "no NBA Challenge has a free slot")
 }
 
 // Each client closes its lobby socket to enter the match, often seconds before the other.
@@ -822,9 +829,7 @@ func TestEnteringMatchKeepsOtherPlayerInGame(t *testing.T) {
 				stayer.send("user", map[string]string{"PERS": name})
 				f := stayer.expect("", nil)
 				for ; f.Tag != "user"; f = stayer.expect("", nil) {
-					if f.Tag == "+mgm" {
-						t.Fatal("the other player's match was cancelled")
-					}
+					require.NotEqual(t, "+mgm", f.Tag, "the other player's match was cancelled")
 				}
 				_, online = f.Fields()["N"]
 			}

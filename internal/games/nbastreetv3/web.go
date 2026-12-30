@@ -33,7 +33,7 @@ func (l *lobby) webURL(path string) string {
 }
 
 func (l *lobby) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	l.env.Log.Info("web request", "remote", r.RemoteAddr, "path", r.URL.Path)
+	l.env.Log.Debug("web request", "remote", r.RemoteAddr, "path", r.URL.Path)
 	body, ok := webDocuments[r.URL.Path]
 	if !ok || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
 		http.NotFound(w, r)

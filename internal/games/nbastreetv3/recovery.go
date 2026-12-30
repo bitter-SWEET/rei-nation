@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/protocol/aries"
+	"github.com/dead-game-entrepreneurs/rei-nation/internal/service/password"
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/storage"
 
 	"golang.org/x/crypto/bcrypt"
@@ -105,7 +106,7 @@ func (l *lobby) editAccount(ctx context.Context, p *player, f map[string]string)
 		l.storeFailure(p.client, "edit", err)
 		return
 	}
-	if !found || bcrypt.CompareHashAndPassword([]byte(a.Hash), current) != nil {
+	if !found || !password.Verify(a.Hash, string(current)) {
 		p.client.Send(aries.Reply("editpass", nil))
 		return
 	}
@@ -117,13 +118,13 @@ func (l *lobby) editAccount(ctx context.Context, p *player, f map[string]string)
 	}
 	hash := a.Hash
 	if replacement := f["CHNG"]; replacement != "" {
-		password, err := editPassword(replacement)
+		chosen, err := editPassword(replacement)
 		if err != nil {
 			p.client.Send(aries.Reply("editpass", nil))
 			return
 		}
-		if string(password) != string(current) {
-			next, err := bcrypt.GenerateFromPassword(password, bcrypt.DefaultCost)
+		if string(chosen) != string(current) {
+			next, err := bcrypt.GenerateFromPassword(chosen, bcrypt.DefaultCost)
 			if err != nil {
 				l.storeFailure(p.client, "edit", err)
 				return

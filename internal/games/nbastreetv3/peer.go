@@ -24,6 +24,7 @@ const peerPort = 21002
 const (
 	maxPeerLinks = 256
 	peerIdle     = 5 * time.Minute
+	peerQuiet    = 30 * time.Second // How long a side is silent before another endpoint may take it.
 )
 
 // peerRelay introduces players and forwards their packets. Both ends of a link get
@@ -207,9 +208,11 @@ func (r *peerRelay) register(link *peerLink, from netip.AddrPort, now time.Time)
 		}
 	}
 	if side < 0 {
-		// Players behind one address fill the free side, then the one quiet the longest.
+		// Players behind one address fill the free side, then the one quiet the longest. A
+		// side in use stays, so nobody else at that address can take over a running match.
 		for i := range link.end {
-			if link.ip[i] == from.Addr() && (side < 0 || link.seen[i].Before(link.seen[side])) {
+			free := !link.end[i].IsValid() || now.Sub(link.seen[i]) >= peerQuiet
+			if free && link.ip[i] == from.Addr() && (side < 0 || link.seen[i].Before(link.seen[side])) {
 				side = i
 			}
 		}

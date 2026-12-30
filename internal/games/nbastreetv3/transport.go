@@ -22,6 +22,9 @@ const sslName = "ps2nbastreet05.ea.com"
 // classified. Retail clients speak first on both transports.
 const sniffTimeout = 15 * time.Second
 
+// maxUnclassified bounds silent sockets, which the Aries connection limit does not count yet.
+const maxUnclassified = 256
+
 // serveLobby accepts plaintext Aries and SSL 2.0 on the same listener. The secure
 // server entry connects to port+1, and the follow-up after @dir is not traced yet.
 func serveLobby(ctx context.Context, ln net.Listener, h aries.Handler, listener string, cert []byte, key *rsa.PrivateKey, log *slog.Logger) error {
@@ -54,13 +57,17 @@ type sniffer struct {
 	log    *slog.Logger
 	plain  *queueListener
 	secure *queueListener
+
+	mu      sync.Mutex
+	pending map[net.Conn]bool // Sockets being classified.
+	wait    sync.WaitGroup
 }
 
 func newSniffer(ln net.Listener, log *slog.Logger) *sniffer {
 	done := make(chan struct{})
 	var once sync.Once
 	stop := func() { once.Do(func() { close(done) }) }
-	return &sniffer{inner: ln, log: log,
+	return &sniffer{inner: ln, log: log, pending: make(map[net.Conn]bool),
 		plain:  &queueListener{conns: make(chan net.Conn), done: done, stop: stop, addr: ln.Addr()},
 		secure: &queueListener{conns: make(chan net.Conn), done: done, stop: stop, addr: ln.Addr()}}
 }
@@ -68,6 +75,7 @@ func newSniffer(ln net.Listener, log *slog.Logger) *sniffer {
 func (s *sniffer) run(ctx context.Context) error {
 	stop := context.AfterFunc(ctx, func() { s.inner.Close(); s.plain.stop() })
 	defer stop()
+	defer s.closePending()
 	for {
 		c, err := s.inner.Accept()
 		if err != nil {
@@ -77,8 +85,44 @@ func (s *sniffer) run(ctx context.Context) error {
 			}
 			return err
 		}
-		go s.classify(c)
+		if !s.track(c) {
+			s.log.Debug("too many silent sockets", "remote", c.RemoteAddr().String())
+			c.Close()
+			continue
+		}
+		go func() {
+			defer s.wait.Done()
+			s.classify(c)
+			s.forget(c)
+		}()
 	}
+}
+
+func (s *sniffer) track(c net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.pending) >= maxUnclassified {
+		return false
+	}
+	s.pending[c] = true
+	s.wait.Add(1)
+	return true
+}
+
+func (s *sniffer) forget(c net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.pending, c)
+}
+
+// closePending ends every unfinished classification when the listener stops.
+func (s *sniffer) closePending() {
+	s.mu.Lock()
+	for c := range s.pending {
+		c.Close()
+	}
+	s.mu.Unlock()
+	s.wait.Wait()
 }
 
 // classify routes on the first byte: SSL 2.0 records set the high bit, while Aries

@@ -1,11 +1,16 @@
 package nbastreetv3
 
 import (
+	"errors"
 	"maps"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/protocol/aries"
 )
@@ -19,9 +24,8 @@ func until(c testClient, tag string) aries.Frame {
 	}
 }
 
-// playMatch starts a game, closes both sockets as the clients do, signs both back in
-// and returns the report the disc would send.
-func playMatch(t *testing.T, addr string) (host, guest testClient, report map[string]string) {
+// startMatch signs two players in, starts a game and returns the report the disc would send.
+func startMatch(t *testing.T, addr string) (host, guest testClient, report map[string]string) {
 	t.Helper()
 	host, guest = signIn(t, addr, "host", "Hoster"), signIn(t, addr, "guest", "Visitor")
 	host.send("gcre", map[string]string{"NAME": "Run It", "MINSIZE": "2", "MAXSIZE": "2"})
@@ -30,18 +34,23 @@ func playMatch(t *testing.T, addr string) (host, guest testClient, report map[st
 	until(guest, "gqwk")
 	host.send("gsta", nil)
 	when, err := strconv.ParseInt(until(host, "+ses").Fields()["WHEN"], 10, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	until(guest, "+ses")
-	host.c.Close()
-	guest.c.Close()
 	report = map[string]string{
 		"WHEN": time.Unix(when, 0).UTC().Format("2006.1.2 15:04:05"), "GAMEMODE": "0", "GAMETYPE": "0",
 		"WINSCORE": "21", "TEAM0SCR": "21", "TEAM1SCR": "15", "DISC0": "0", "DISC1": "0", "REPT": "Hoster",
 		"NAME0": "Hoster", "SCORE0": "21", "STEALS0": "3", "TRICKPT0": "4000", "DUNK0": "5", "BLOCK0": "1", "GAMEBRK0": "2", "REBOUND0": "18",
 		"NAME1": "Visitor", "SCORE1": "15", "STEALS1": "0", "TRICKPT1": "10", "DUNK1": "1", "BLOCK1": "0", "GAMEBRK1": "0", "REBOUND1": "7",
 	}
+	return host, guest, report
+}
+
+// playMatch also closes both sockets as the clients do and signs both players back in.
+func playMatch(t *testing.T, addr string) (host, guest testClient, report map[string]string) {
+	t.Helper()
+	host, guest, report = startMatch(t, addr)
+	host.c.Close()
+	guest.c.Close()
 	return signBackIn(t, addr, "host", "Hoster"), signBackIn(t, addr, "guest", "Visitor"), report
 }
 
@@ -72,21 +81,13 @@ func TestMatchReportCountsOnce(t *testing.T) {
 	guest.send("rank", report)
 	until(guest, "rank")
 	stat := strings.Join(profileSlots(t, guest, "Hoster", "STAT"), ",")
-	if stat != "0,1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4" {
-		t.Errorf("winner STAT = %s", stat)
-	}
+	assert.Equal(t, "0,1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4", stat, "winner")
 	stat = strings.Join(profileSlots(t, guest, "Visitor", "STAT"), ",")
-	if stat != "0,1,60,0,1,0,0,0,0,0,0,0,0,0,0,64" {
-		t.Errorf("loser STAT = %s", stat)
-	}
+	assert.Equal(t, "0,1,60,0,1,0,0,0,0,0,0,0,0,0,0,64", stat, "loser")
 	info := profileSlots(t, guest, "Hoster", "INFO")
-	if len(info) != infoSlots {
-		t.Fatalf("INFO has %d slots", len(info))
-	}
+	require.Len(t, info, infoSlots)
 	for slot, want := range map[int]string{2: "3", 3: "3", 4: "fa0", 5: "fa0", 7: "5", 8: "5", 11: "1", 13: "2", 19: "12", 20: "12"} {
-		if info[slot] != want {
-			t.Errorf("INFO slot %d = %s, want %s", slot, info[slot], want)
-		}
+		assert.Equal(t, want, info[slot], "INFO slot %d", slot)
 	}
 }
 
@@ -95,47 +96,85 @@ func TestRecordReachesPlayerScreens(t *testing.T) {
 	t.Parallel()
 	host, guest, report := playMatch(t, startLobby(t))
 	guest.send("move", map[string]string{"IDENT": "2"})
-	if s := until(guest, "+usr").Fields()["S"]; s != "0,0,64,0,0,0,0,0,0,0,0,0,0,0,0,0" {
-		t.Fatalf("S before the report = %s", s)
-	}
+	require.Equal(t, "0,0,64,0,0,0,0,0,0,0,0,0,0,0,0,0", until(guest, "+usr").Fields()["S"], "S before the report")
 	host.send("rank", report)
 	until(host, "rank")
 	lostRecord := "0,1,60,0,1,0,0,0,0,0,0,0,0,0,0,64"
-	if f := until(guest, "+usr").Fields(); f["N"] != "Visitor" || f["S"] != lostRecord {
-		t.Errorf("court record = %s %s", f["N"], f["S"])
-	}
+	f := until(guest, "+usr").Fields()
+	assert.Equal(t, []string{"Visitor", lostRecord}, []string{f["N"], f["S"]}, "court record")
 	guest.send("user", map[string]string{"PERS": "Hoster"})
-	if s := until(guest, "user").Fields()["STAT"]; s != "0,1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4" {
-		t.Errorf("winner profile = %s", s)
-	}
+	assert.Equal(t, "0,1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4", until(guest, "user").Fields()["STAT"], "winner profile")
 	guest.send("pers", map[string]string{"PERS": "Visitor"})
 	until(guest, "pers")
 	guest.send("user", map[string]string{"PERS": "Visitor"})
 	loser := until(guest, "user").Fields()
-	if loser["RANK"] != "2" {
-		t.Errorf("loser's RANK = %q", loser["RANK"])
-	}
-	if s := loser["STAT"]; s != lostRecord {
-		t.Errorf("record after signing in again = %s", s)
-	}
+	assert.Equal(t, "2", loser["RANK"])
+	assert.Equal(t, lostRecord, loser["STAT"], "record after signing in again")
 }
 
-// Both players see the new totals as soon as their report is answered, however slow the save is.
+// Neither report is answered before the save, so both players then see the new totals.
 func TestReportIsAnsweredAfterTheSave(t *testing.T) {
 	t.Parallel()
 	addr, l := startLobbyRuntime(t)
 	host, guest, report := playMatch(t, addr)
-	l.env.Store.(*testStore).slow.Store(int64(200 * time.Millisecond))
+	saving, release := make(chan struct{}), make(chan struct{})
+	hook := func() error {
+		close(saving)
+		<-release
+		return nil
+	}
+	l.env.Store.(*testStore).saveMatch.Store(&hook)
 	host.send("rank", report)
+	<-saving
 	guest.send("rank", report)
+	guest.c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	f, err := aries.Read(guest.c)
+	for err == nil && f.Tag == "~png" {
+		f, err = aries.Read(guest.c)
+	}
+	close(release)
+	require.ErrorIs(t, err, os.ErrDeadlineExceeded, "the second report was answered with %s during the save", f.Tag)
 	for _, c := range []testClient{host, guest} {
 		until(c, "rank")
 		for _, persona := range []string{"Hoster", "Visitor"} {
-			if games := profileSlots(t, c, persona, "STAT")[1]; games != "1" {
-				t.Errorf("%s has %s games after the reply", persona, games)
-			}
+			assert.Equal(t, "1", profileSlots(t, c, persona, "STAT")[1], "games of %s after the reply", persona)
 		}
 	}
+}
+
+// A failed save counts for nobody, and the other player's report still saves the match.
+func TestSecondReportRecoversAFailedSave(t *testing.T) {
+	t.Parallel()
+	addr, l := startLobbyRuntime(t)
+	host, guest, report := playMatch(t, addr)
+	store := l.env.Store.(*testStore)
+	hook := func() error { return errors.New("disk full") }
+	store.saveMatch.Store(&hook)
+	host.send("rank", report)
+	until(host, "rank")
+	for _, persona := range []string{"Hoster", "Visitor"} {
+		require.Equal(t, "0", profileSlots(t, host, persona, "STAT")[1], persona)
+	}
+	store.saveMatch.Store(nil)
+	for _, c := range []testClient{guest, host} {
+		c.send("rank", report)
+		until(c, "rank")
+	}
+	for _, persona := range []string{"Hoster", "Visitor"} {
+		require.Equal(t, "1", profileSlots(t, host, persona, "STAT")[1], persona)
+	}
+}
+
+func TestRepeatedStartKeepsTheSavedResult(t *testing.T) {
+	t.Parallel()
+	host, guest, report := startMatch(t, startLobby(t))
+	host.send("rank", report)
+	until(host, "rank")
+	host.send("gsta", nil)
+	require.Equal(t, "1", until(host, "gsta").Fields()["IDENT"])
+	guest.send("rank", report)
+	until(guest, "rank")
+	require.Equal(t, "1", profileSlots(t, guest, "Hoster", "STAT")[1])
 }
 
 func TestMatchReportOutcomes(t *testing.T) {
@@ -170,9 +209,7 @@ func TestMatchReportOutcomes(t *testing.T) {
 			host.send("rank", report)
 			until(host, "rank")
 			for persona, want := range map[string]string{"Hoster": tc.host, "Visitor": tc.guest} {
-				if got := strings.Join(profileSlots(t, host, persona, "STAT")[1:], ","); got != want {
-					t.Errorf("%s STAT = %s, want %s", persona, got, want)
-				}
+				assert.Equal(t, want, strings.Join(profileSlots(t, host, persona, "STAT")[1:], ","), "%s STAT", persona)
 			}
 		})
 	}
@@ -189,9 +226,7 @@ func TestRepChange(t *testing.T) {
 		{100, 100, lost, 96}, {300, 100, forfeited, 288}, {100, 1000, lost, 99}, {3000, 1, lost, 2900}, {2, 2, lost, 1},
 		{100, 100, disconnected, 100}, {100, 100, undecided, 100},
 	} {
-		if got := repAfter(tc.own, tc.other, tc.o); got != tc.want {
-			t.Errorf("Rep %d against %d with outcome %d = %d, want %d", tc.own, tc.other, tc.o, got, tc.want)
-		}
+		assert.Equal(t, tc.want, repAfter(tc.own, tc.other, tc.o), "Rep %d against %d with outcome %d", tc.own, tc.other, tc.o)
 	}
 }
 
@@ -203,14 +238,12 @@ func TestUploadsSpendStreetPoints(t *testing.T) {
 	until(host, "rank")
 	record := func(want string) {
 		t.Helper()
-		if s := profileSlots(t, host, "Hoster", "STAT"); s[2]+" "+s[15] != want {
-			t.Errorf("Rep and Street Points = %s %s, want %s", s[2], s[15], want)
-		}
+		s := profileSlots(t, host, "Hoster", "STAT")
+		assert.Equal(t, want, s[2]+" "+s[15], "Rep and Street Points")
 	}
 	host.sendFrame(aries.Frame{Tag: "cbal", Body: "BVER=1\nBNEW=0\nCOST=200"})
-	if s := until(host, "cbal").Fields()["STAT"]; !strings.HasSuffix(s, ",12c") {
-		t.Errorf("STAT after spending 200 of 500 = %s", s)
-	}
+	s := until(host, "cbal").Fields()["STAT"]
+	assert.True(t, strings.HasSuffix(s, ",12c"), "STAT after spending 200 of 500: %s", s)
 	host.sendFrame(aries.Frame{Tag: "ccrt", Body: "COURT=1\nCOST=50"})
 	until(host, "ccrt")
 	record("6c fa")
@@ -232,9 +265,7 @@ func TestReportWithoutMatchIsIgnored(t *testing.T) {
 	stranger := signIn(t, addr, "stranger", "Stranger")
 	stranger.send("rank", report)
 	until(stranger, "rank")
-	if games := profileSlots(t, stranger, "Hoster", "STAT")[1]; games != "0" {
-		t.Fatalf("a stranger's report counted %s games", games)
-	}
+	require.Equal(t, "0", profileSlots(t, stranger, "Hoster", "STAT")[1], "a stranger's report")
 }
 
 // The client sends ctbk after every match and gives up on the lobby without a reply.
@@ -247,7 +278,6 @@ func TestUploadsAreAnswered(t *testing.T) {
 	c.expect("ctms", nil)
 	c.sendFrame(aries.Frame{Tag: "cbal", Body: "BVER=1\nATTR0=40\nATTR9=7"})
 	c.expect("cbal", map[string]string{"TEAMS": "5,6,7"})
-	if info := profileSlots(t, c, "Hoster", "INFO"); info[135] != "28" || info[144] != "7" {
-		t.Fatalf("attributes = %s and %s", info[135], info[144])
-	}
+	info := profileSlots(t, c, "Hoster", "INFO")
+	require.Equal(t, []string{"28", "7"}, []string{info[135], info[144]}, "attributes")
 }

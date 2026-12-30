@@ -1,6 +1,5 @@
-// Package nbastreetv3 implements the NBA Street V3 PS2 lobby.
-//
-// The client flow is described in docs/games/nbastreetv3/online-map.md.
+// Package nbastreetv3 implements the NBA Street V3 PS2 lobby. The client flow is
+// described in docs/games/nbastreetv3/online-map.md.
 package nbastreetv3
 
 import (
@@ -43,7 +42,8 @@ func Definition() title.Definition {
 			l.rooms, l.nextRoom = newRooms()
 			l.accounts, _ = env.Store.(storage.AccountManagementStore)
 			l.profiles, _ = env.Store.(storage.ProfileStore)
-			l.stats, _ = env.Store.(storage.StatsStore)
+			l.stats, _ = env.Store.(storage.MatchStatsStore)
+			l.contacts, _ = env.Store.(contactStore)
 			if env.UDP[peerPort] != nil && env.AuxTCP[peerPort] != nil {
 				l.peers = newPeerRelay(env.PublicIP, env.UDP[peerPort], env.Relay, env.Log)
 			}
@@ -90,7 +90,8 @@ type lobby struct {
 	identityMu sync.Mutex              // Serializes persona selection and deletion.
 	accounts   storage.AccountManagementStore
 	profiles   storage.ProfileStore
-	stats      storage.StatsStore // Also holds the baller and settings text per persona.
+	stats      storage.MatchStatsStore // Also holds the baller and settings text per persona.
+	contacts   contactStore            // Nil when the store has no blocks.
 	cert       []byte
 	key        *rsa.PrivateKey
 	certErr    error
@@ -195,7 +196,7 @@ func (l *lobby) Handle(ctx context.Context, c *aries.Client, f aries.Frame) {
 	case "gbal":
 		l.loadBaller(ctx, p)
 	case "mesg":
-		l.message(p, fields)
+		l.message(ctx, p, fields)
 	case "ccrt":
 		l.saveLines(ctx, p, "ccrt", courtKey, "COURT", courtFields, f.Body)
 	case "ctms":
@@ -281,9 +282,8 @@ func (l *lobby) news(c *aries.Client, name string) {
 	c.Send(reply)
 }
 
-// configSettings repeats the retail timeout defaults and points the web documents
-// ProtoMangle (MANG, MANGP) and Messenger at this server. The menu script reads the
-// Messenger keys, with CONTEXT as the resource after the address.
+// configSettings repeats the retail timeouts and points the client at this server. The
+// keys are listed under "news NAME=7 config keys" in online-map.md.
 func (l *lobby) configSettings() map[string]string {
 	settings := map[string]string{
 		"TSTT": "30", "MNGT": "30", "CONNT": "30", "LFREQ": "30", "RFREQ": "30",

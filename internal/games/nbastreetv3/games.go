@@ -450,6 +450,11 @@ func (l *lobby) startGame(p *player) {
 		p.client.Send(aries.Reply("gstaugam", nil))
 		return
 	}
+	if g.started {
+		// A second start would let the same match be reported twice.
+		p.client.Send(aries.Reply("gsta", map[string]string{"IDENT": strconv.Itoa(g.id)}))
+		return
+	}
 	if len(g.members) < g.minSize {
 		p.client.Send(aries.Reply("gstasize", nil))
 		return

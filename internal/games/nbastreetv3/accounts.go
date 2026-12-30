@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/protocol/aries"
+	"github.com/dead-game-entrepreneurs/rei-nation/internal/service/password"
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/storage"
 
 	"golang.org/x/crypto/bcrypt"
@@ -38,7 +39,7 @@ func (l *lobby) createAccount(ctx context.Context, c *aries.Client, f map[string
 		c.Send(aries.Reply("acctimst", nil))
 		return
 	}
-	password, err := aries.DecodePassword(f["PASS"])
+	pw, err := aries.DecodePassword(f["PASS"])
 	if err != nil {
 		c.Send(aries.Reply("acctpass", nil))
 		return
@@ -54,7 +55,7 @@ func (l *lobby) createAccount(ctx context.Context, c *aries.Client, f map[string
 			loc = "enUS"
 		}
 	}
-	hash, err := bcrypt.GenerateFromPassword(password, bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword(pw, bcrypt.DefaultCost)
 	if err != nil {
 		l.storeFailure(c, "acct", err)
 		return
@@ -94,7 +95,7 @@ func (l *lobby) authenticate(ctx context.Context, p *player, f map[string]string
 		p.client.Send(aries.Reply("authimst", nil))
 		return
 	}
-	if bcrypt.CompareHashAndPassword([]byte(a.Hash), pw) != nil && !l.useRecoveryPassword(ctx, a, pw) {
+	if !password.Verify(a.Hash, string(pw)) && !l.useRecoveryPassword(ctx, a, pw) {
 		p.client.Log().Info("sign-in refused", "reply", "authpass", "reason", "wrong password")
 		p.client.Send(aries.Reply("authpass", nil))
 		return
@@ -180,8 +181,7 @@ func (l *lobby) deletePersona(ctx context.Context, p *player, field string) {
 	}
 	key := strings.ToLower(deleted)
 	if selected := l.online[key]; selected != nil {
-		delete(l.online, key)
-		selected.persona, selected.personaID, selected.lkey = "", 0, ""
+		l.releasePersona(selected)
 		if selected != p {
 			selected.client.CloseWithReason("persona deleted")
 		}
@@ -221,16 +221,26 @@ func (l *lobby) selectPersona(ctx context.Context, p *player, field string) {
 	p.client.Send(aries.Reply("persmaut", nil))
 }
 
+// releasePersona signs a persona out while its court and game still know it by name and ID.
+func (l *lobby) releasePersona(p *player) {
+	l.dropFromGame(p)
+	l.leaveRoom(p)
+	if key := strings.ToLower(p.persona); l.online[key] == p {
+		delete(l.online, key)
+	}
+	p.persona, p.personaID, p.lkey = "", 0, ""
+}
+
 func (l *lobby) enterLobby(p *player, identity storage.Persona, record string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	key := strings.ToLower(identity.Name)
 	if prior := l.online[key]; prior != nil && prior != p {
-		prior.persona, prior.personaID, prior.lkey = "", 0, ""
+		l.releasePersona(prior)
 		prior.client.CloseWithReason("replaced by lobby sign-in")
 	}
-	if old := strings.ToLower(p.persona); p.persona != "" && l.online[old] == p {
-		delete(l.online, old)
+	if p.persona != "" && p.personaID != identity.ID {
+		l.releasePersona(p)
 	}
 	if p.personaID != identity.ID || p.lkey == "" {
 		var token [32]byte

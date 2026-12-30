@@ -124,8 +124,11 @@ relays peers on distinct public addresses once the host's mapping is verified,
 `off` keeps play direct. The Sims Bustin' Out is the exception: it retries
 through the demangler after a failed direct link, so `auto` sends only that
 retry through the relay. NBA Street V3 cannot retry, so `auto` relays every
-match. GoldenEye and TSFP can also use relay nodes on other
-hosts ([relays](docs/deployment.md#relays)).
+match that asks the server for a route. A console whose own address is public
+connects directly instead, which is untested
+([relay assessment](docs/games/nbastreetv3/online-map.md#relay-assessment)).
+GoldenEye and TSFP can also use relay nodes on other hosts
+([relays](docs/deployment.md#relays)).
 
 ## Accounts, data and logs
 

@@ -136,6 +136,10 @@ every player, itself included (`0x2dac70`), and prints its own line without wait
 the server, so the adapter drops the copy to the sender. Commands to oneself are still
 delivered, and so is court chat, which the disc doesn't print itself (`0x329c30`).
 
+A private message or challenge between two players with a block answers `mesgimst`, as for a
+player who is not signed in. Players in the same game are exempt, because the clients set the
+match up with these messages. This rule is our own and is covered by automated tests only.
+
 ### Court passwords
 
 `room` carries `PASS` when the creator types one (`0x2dfa68`). In `+rom`, bit 16 of `F` (the
@@ -162,7 +166,8 @@ optional `COURT` (`64s32s32s32s32s8sbaw*` with `CVER` and `CLOCK`) and `TEAMS`
 (`lllllllllllw*`). The baller is ignored unless `BVER` matches the client's
 version, and with no baller the lobby asks for a new one. `gbal` (`0x2e5058`)
 reads the baller fields only. A missing field decodes as zeros (`0x4e3a58`). The
-adapter stores the `cbal` lines and returns them unchanged.
+adapter stores the `cbal` lines and returns them unchanged. Each upload may hold up to
+20 KiB, so that a profile with a baller, a court and teams fits in one 64 KiB frame.
 
 ## Where the code lives
 
@@ -305,12 +310,15 @@ Everyone else asks ProtoMangle on TCP 21002, where the adapter answers:
 | `auto`, `always` | The server's own address and UDP 21002. The adapter forwards match and voice packets between the two players. |
 | `off` | The other player's probed endpoint, for direct play. |
 
-`auto` always relays because two PCSX2 copies in Sockets mode share one address and
-both report `192.0.2.100`, and because a failed direct attempt ends the match.
-A link belongs to the two addresses signed in at `gsta` and to a random probe tag, and
-ends after 5 minutes without packets. Relayed play between two PCSX2 copies on one PC
-is verified. Direct play, two separate networks and physical consoles are not. A console
-with a public address of its own takes the direct route, which is also untested.
+`auto` relays every match that reaches ProtoMangle, because two PCSX2 copies in Sockets
+mode share one address and both report `192.0.2.100`, and because a failed direct attempt
+ends the match. A link belongs to the two addresses signed in at `gsta` and to a random probe
+tag, and ends after 5 minutes without packets. Another endpoint at the same address can take
+a player's place only after 30 seconds without packets from that player.
+
+Relayed play between two PCSX2 copies on one PC is verified. Direct play, two separate
+networks and physical consoles are not. A console with a public address of its own takes the
+direct route, which is also untested.
 
 ## Messenger
 
@@ -356,6 +364,10 @@ with a private `mesg`, and the friend's acceptance is a `gjoi`.
 The disc ignores `GNOT` from a player outside its roster (`0x4f1790`). For such an invite the adapter
 first sends a `ROST` without a flag, then the invite a second later. `ADMN`, and the lobby's
 `budd` push for tournament opponents (`0x4f73c8`), are not used.
+
+The adapter checks for a block, or an ended friendship, before each presence change, since another
+title may have made one. The watcher then sees the player go offline. A block also ends the open invites
+between the two players.
 
 ## Match reports and records
 

@@ -183,6 +183,26 @@ func TestPlayerStats(t *testing.T) {
 	require.Equal(t, "0.0000", values[0].Value)
 }
 
+func TestMatchStatsSaveTogether(t *testing.T) {
+	p, suffix := pgtest.Open(t)
+	ctx := context.Background()
+	title := "test-" + suffix
+	ps := pgtest.Personas(t, p, suffix, "x", "y")
+	win := []storage.StatUpdate{{Key: "games", Value: "1", Add: true}}
+	games := func(i int) string {
+		_, values, err := p.PersonaStats(ctx, title, ps[i].ID, []string{"games"})
+		require.NoError(t, err)
+		return values[0].Value
+	}
+	require.Error(t, p.UpdateMatchStats(ctx, title, []storage.PersonaUpdates{{Persona: ps[0].ID, Updates: win},
+		{Persona: ps[1].ID, Updates: []storage.StatUpdate{{Key: "games", Value: "many"}}}}))
+	require.Equal(t, "0.0000", games(0), "the first player's change was kept after the second failed")
+	require.NoError(t, p.UpdateMatchStats(ctx, title,
+		[]storage.PersonaUpdates{{Persona: ps[0].ID, Updates: win}, {Persona: ps[1].ID, Updates: win}}))
+	require.Equal(t, "1.0000", games(0))
+	require.Equal(t, "1.0000", games(1))
+}
+
 func TestAccountProfile(t *testing.T) {
 	p, suffix := pgtest.Open(t)
 	ctx := context.Background()

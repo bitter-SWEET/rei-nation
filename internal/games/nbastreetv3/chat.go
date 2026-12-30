@@ -1,6 +1,8 @@
 package nbastreetv3
 
 import (
+	"context"
+	"fmt"
 	"strings"
 
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/protocol/aries"
@@ -39,7 +41,8 @@ func formatFlags(v uint32) string {
 
 // message answers mesg. PRIV sends to one persona, otherwise to the sender's room.
 // Recipients get +msg with N (sender), T (text) and F (flags), read at 0x2d8c14.
-func (l *lobby) message(p *player, f map[string]string) {
+func (l *lobby) message(ctx context.Context, p *player, f map[string]string) {
+	blocked := l.messageBlocked(ctx, p, nameValue(f["PRIV"]))
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	text := f["TEXT"]
@@ -50,7 +53,7 @@ func (l *lobby) message(p *player, f map[string]string) {
 	flags := parseFlags(f["ATTR"])
 	if target := nameValue(f["PRIV"]); target != "" {
 		to := l.online[strings.ToLower(target)]
-		if to == nil {
+		if to == nil || blocked {
 			p.client.Send(aries.Reply("mesgimst", nil))
 			return
 		}
@@ -73,6 +76,28 @@ func (l *lobby) message(p *player, f map[string]string) {
 			member.client.Send(msg)
 		}
 	}
+}
+
+type contactStore interface {
+	CanContact(context.Context, string, string) (bool, error)
+}
+
+// messageBlocked reports a block between p and target. Players in the same game still
+// reach each other, because the clients set the match up with private messages.
+func (l *lobby) messageBlocked(ctx context.Context, p *player, target string) bool {
+	l.mu.Lock()
+	to := l.online[strings.ToLower(target)]
+	if l.contacts == nil || to == nil || to == p || !l.isOnline(p) || p.game != nil && p.game.index(to) >= 0 {
+		l.mu.Unlock()
+		return false
+	}
+	from, name := p.persona, to.persona
+	l.mu.Unlock()
+	allowed, err := l.contacts.CanContact(ctx, from, name)
+	if err != nil {
+		l.env.Log.Warn("could not check for a block", "error_type", fmt.Sprintf("%T", err))
+	}
+	return err != nil || !allowed
 }
 
 func chatFrame(from *player, text string, flags uint32) aries.Frame {

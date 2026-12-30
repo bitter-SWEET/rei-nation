@@ -38,22 +38,48 @@ type StatsStore interface {
 	TopStats(context.Context, string, string, int, int, []string) ([]StatRow, error)
 }
 
+// PersonaUpdates are the stat changes of one persona in a match.
+type PersonaUpdates struct {
+	Persona int64
+	Updates []StatUpdate
+}
+
+// MatchStatsStore also saves a match for all its players at once.
+type MatchStatsStore interface {
+	StatsStore
+	UpdateMatchStats(context.Context, string, []PersonaUpdates) error
+}
+
 const zeroStat = "0.0000"
 
 func (p *Postgres) UpdateStats(ctx context.Context, title string, persona int64, updates []StatUpdate) error {
+	return p.UpdateMatchStats(ctx, title, []PersonaUpdates{{Persona: persona, Updates: updates}})
+}
+
+// UpdateMatchStats saves every player's changes, or none of them after an error.
+func (p *Postgres) UpdateMatchStats(ctx context.Context, title string, players []PersonaUpdates) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
-		for _, u := range updates {
-			_, err := tx.Exec(ctx, `INSERT INTO eanation.player_stats AS s (title,persona_id,stat_key,value,text)
-				VALUES ($1,$2,$3,$4::numeric,coalesce($6,''))
-				ON CONFLICT (title,persona_id,stat_key) DO UPDATE SET
-					value = CASE WHEN $5 THEN s.value + EXCLUDED.value ELSE EXCLUDED.value END,
-					text = coalesce($6, s.text)`, title, persona, u.Key, u.Value, u.Add, u.Text)
-			if err != nil {
+		for _, player := range players {
+			if err := updateStats(ctx, tx, title, player.Persona, player.Updates); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+func updateStats(ctx context.Context, tx pgx.Tx, title string, persona int64, updates []StatUpdate) error {
+	for _, u := range updates {
+		_, err := tx.Exec(ctx, `INSERT INTO eanation.player_stats AS s (title,persona_id,stat_key,value,text)
+				VALUES ($1,$2,$3,$4::numeric,coalesce($6,''))
+				ON CONFLICT (title,persona_id,stat_key) DO UPDATE SET
+					value = CASE WHEN $5 THEN s.value + EXCLUDED.value ELSE EXCLUDED.value END,
+					text = coalesce($6, s.text)`, title, persona, u.Key, u.Value, u.Add, u.Text)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // PersonaStats returns the persona's name and one value per key, in order. An

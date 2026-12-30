@@ -3,6 +3,7 @@ package nbastreetv3
 import (
 	"context"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +20,7 @@ type startedMatch struct {
 	names  [2]string
 	ids    [2]int64
 	when   int64
-	report string // The saved result, empty until the first valid report.
+	report string // The saved result, empty until one is. Guarded by resultMu.
 	ended  bool   // Set once either player is back in the lobby.
 }
 
@@ -163,23 +164,18 @@ func (l *lobby) reportMatch(ctx context.Context, p *player, f map[string]string)
 	}
 	result, ok := parseReport(m, f)
 	summary := fmt.Sprint(result)
-	first := ok && m.report == ""
 	when, err := time.Parse("2006.1.2 15:04:05", nameValue(f["WHEN"])) // The +ses time as text (0x4e2cb0).
 	sameStart := err == nil && when.Unix() == m.when
-	agrees := m.report == summary
-	if first {
-		m.report = summary
-	}
 	l.mu.Unlock()
 	switch {
 	case !ok:
 		l.ignoreReport(p, "invalid fields")
-	case !first && agrees:
+	case m.report == summary:
 		l.ignoreReport(p, "already saved")
-	case !first:
+	case m.report != "":
 		l.ignoreReport(p, "differs from the saved report")
-	default:
-		l.saveResult(ctx, m, result, sameStart)
+	case l.saveResult(ctx, m, result, sameStart):
+		m.report = summary // After a failure the other player's report can still save the match.
 	}
 }
 
@@ -248,30 +244,35 @@ func reportNumber(s string) (int, bool) {
 
 // saveResult adds one match to both players. Without a winner it counts only as
 // played, and as a disconnect for whoever the report flags. It is called with resultMu.
-func (l *lobby) saveResult(ctx context.Context, m *startedMatch, r matchResult, sameStart bool) {
+func (l *lobby) saveResult(ctx context.Context, m *startedMatch, r matchResult, sameStart bool) bool {
 	if l.stats == nil {
-		return
+		return false
 	}
-	if !l.storeResult(ctx, m, r) {
-		return
+	totals, ok := l.storeResult(ctx, m, r)
+	if !ok {
+		return false
 	}
 	for i, id := range m.ids {
-		l.sendRecord(ctx, m.names[i], id)
+		l.setRecord(m.names[i], id, totals[i])
+		l.announceRecord(m.names[i], id)
 	}
 	l.env.Log.Info("result saved", "mode", r.mode, "contest", r.contest, "finished", r.finished,
 		"forfeit", r.outcome(0) == forfeited || r.outcome(1) == forfeited,
 		"start_time_matches", sameStart, "score", fmt.Sprintf("%d-%d", r.players[0].score, r.players[1].score))
+	return true
 }
 
-func (l *lobby) storeResult(ctx context.Context, m *startedMatch, r matchResult) bool {
+// storeResult saves both players or neither, and returns their new totals.
+func (l *lobby) storeResult(ctx context.Context, m *startedMatch, r matchResult) (totals [2]map[string]int, ok bool) {
 	var saved [2]map[string]int // Both from before the match, because each Rep change needs the other's.
 	for i, id := range m.ids {
 		var err error
 		if saved[i], err = l.numbers(ctx, id); err != nil {
 			l.env.Log.Warn("could not load record", "error_type", fmt.Sprintf("%T", err))
-			return false
+			return totals, false
 		}
 	}
+	changes := make([]storage.PersonaUpdates, len(m.ids))
 	mode := r.mode
 	if r.contest {
 		mode = exhibition // The manual and guide call every contest "strictly for fun".
@@ -296,12 +297,27 @@ func (l *lobby) storeResult(ctx context.Context, m *startedMatch, r matchResult)
 			updates = append(updates, setNumber(repKey, rep),
 				setNumber(balanceKey, saved[i][balanceKey]+points(o)))
 		}
-		if err := l.stats.UpdateStats(ctx, gameKey, m.ids[i], updates); err != nil {
-			l.env.Log.Warn("could not save result", "error_type", fmt.Sprintf("%T", err))
-			return false
-		}
+		changes[i] = storage.PersonaUpdates{Persona: m.ids[i], Updates: updates}
+		totals[i] = updatedTotals(saved[i], updates)
 	}
-	return true
+	if err := l.stats.UpdateMatchStats(ctx, gameKey, changes); err != nil {
+		l.env.Log.Warn("could not save result", "error_type", fmt.Sprintf("%T", err))
+		return totals, false
+	}
+	return totals, true
+}
+
+// updatedTotals are the saved numbers after updates, without another read that could fail.
+func updatedTotals(saved map[string]int, updates []storage.StatUpdate) map[string]int {
+	totals := maps.Clone(saved)
+	for _, u := range updates {
+		n := atoiDefault(u.Value, 0)
+		if u.Add {
+			n += totals[u.Key]
+		}
+		totals[u.Key] = n
+	}
+	return totals
 }
 
 // points are the Street Points a World Challenge pays.
@@ -315,31 +331,26 @@ func points(o outcome) int {
 	return 0
 }
 
-func (l *lobby) refreshRecord(ctx context.Context, name string, id int64) {
-	l.resultMu.Lock()
-	defer l.resultMu.Unlock()
-	l.sendRecord(ctx, name, id)
+// setRecord keeps the new totals of a player in the lobby. It is called with resultMu, so
+// older totals can't replace newer ones.
+func (l *lobby) setRecord(name string, id int64, totals map[string]int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if p := l.online[strings.ToLower(name)]; p != nil && p.personaID == id {
+		p.record = recordText(totals)
+	}
 }
 
-// sendRecord sends the new totals to everyone in a court with the player. It is called with
-// resultMu, so an older read can't replace a newer one.
-func (l *lobby) sendRecord(ctx context.Context, name string, id int64) {
-	saved, err := l.numbers(ctx, id)
-	if err != nil {
-		l.env.Log.Warn("could not load record", "error_type", fmt.Sprintf("%T", err))
-		return
-	}
+// announceRecord sends a player's totals to everyone in the same court.
+func (l *lobby) announceRecord(name string, id int64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	p := l.online[strings.ToLower(name)]
-	if p == nil || p.personaID != id {
+	if p == nil || p.personaID != id || p.room == nil {
 		return
 	}
-	p.record = recordText(saved)
-	if p.room != nil {
-		for member := range p.room.members {
-			member.client.Send(aries.Reply("+usr", l.playerInfo(p)))
-		}
+	for member := range p.room.members {
+		member.client.Send(aries.Reply("+usr", l.playerInfo(p)))
 	}
 }
 

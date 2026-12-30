@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/service"
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/title"
 )
@@ -19,9 +21,7 @@ import (
 func udpSocket(t *testing.T) *net.UDPConn {
 	t.Helper()
 	c, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { c.Close() })
 	return c
 }
@@ -48,9 +48,7 @@ func askPeer(t *testing.T, base, session, port string) string {
 	req, _ := http.NewRequest(http.MethodGet, base+"/getPeerAddress?myIP=192.0.2.100&myPort="+port+"&version=1.0", nil)
 	req.Header.Set("Cookie", "sessionID="+session)
 	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	return string(body)
@@ -61,9 +59,7 @@ func readPacket(t *testing.T, c *net.UDPConn) string {
 	c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	buf := make([]byte, 2048)
 	n, _, err := c.ReadFromUDPAddrPort(buf)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return string(buf[:n])
 }
 
@@ -71,9 +67,7 @@ func TestPeersBehindOneAddress(t *testing.T) {
 	r, socket, base := startRelay(t)
 	server := socket.LocalAddr().(*net.UDPAddr).AddrPort()
 	local := netip.MustParseAddr("127.0.0.1")
-	if got := askPeer(t, base, "#Hoster&Visitor", "3658"); !strings.Contains(got, "status=failure") {
-		t.Fatalf("an unknown pair got %q", got)
-	}
+	require.Contains(t, askPeer(t, base, "#Hoster&Visitor", "3658"), "status=failure", "an unknown pair")
 	r.admit("Hoster", "Visitor", [2]netip.Addr{local, local})
 
 	for _, link := range []struct{ session, port string }{{"#Hoster&Visitor", "3658"}, {"%Hoster&Visitor", "6000"}} {
@@ -81,9 +75,9 @@ func TestPeersBehindOneAddress(t *testing.T) {
 		for _, player := range []*net.UDPConn{host, guest} {
 			reply := askPeer(t, base, link.session, link.port)
 			_, rest, ok := strings.Cut(reply, "tag-0=")
-			if !ok || !strings.Contains(reply, "status=probe") || !strings.Contains(reply, "sourcePort-0="+link.port) {
-				t.Fatalf("first request got %q", reply)
-			}
+			require.True(t, ok, reply)
+			require.Contains(t, reply, "status=probe")
+			require.Contains(t, reply, "sourcePort-0="+link.port)
 			tag, _, _ := strings.Cut(rest, "\n")
 			// The game repeats each probe.
 			for range 4 {
@@ -92,19 +86,13 @@ func TestPeersBehindOneAddress(t *testing.T) {
 		}
 		deadline := time.Now().Add(3 * time.Second)
 		for !strings.Contains(askPeer(t, base, link.session, link.port), "status=success\npeerIP=127.0.0.1\npeerPort=21002") {
-			if time.Now().After(deadline) {
-				t.Fatal("the players were never introduced")
-			}
+			require.False(t, time.Now().After(deadline), "the players were never introduced")
 			time.Sleep(10 * time.Millisecond)
 		}
 		host.WriteToUDPAddrPort([]byte("from host"), server)
-		if got := readPacket(t, guest); got != "from host" {
-			t.Fatalf("guest got %q", got)
-		}
+		require.Equal(t, "from host", readPacket(t, guest), "guest")
 		guest.WriteToUDPAddrPort([]byte("from guest"), server)
-		if got := readPacket(t, host); got != "from guest" {
-			t.Fatalf("host got %q", got)
-		}
+		require.Equal(t, "from guest", readPacket(t, host), "host")
 	}
 }
 
@@ -112,32 +100,45 @@ func TestPeerRelayIgnoresStrangers(t *testing.T) {
 	r, _, base := startRelay(t)
 	far := netip.MustParseAddr("203.0.113.9")
 	r.admit("Hoster", "Visitor", [2]netip.Addr{far, far})
-	if got := askPeer(t, base, "#Hoster&Visitor", "3658"); !strings.Contains(got, "status=failure") {
-		t.Fatalf("a stranger got %q", got)
-	}
+	require.Contains(t, askPeer(t, base, "#Hoster&Visitor", "3658"), "status=failure", "a stranger")
 	r.mu.Lock()
 	tag := r.links["#hoster&visitor"].tag
 	r.mu.Unlock()
 	r.receive(netip.MustParseAddrPort("198.51.100.4:5000"), []byte("tag="+tag))
 	r.receive(netip.MustParseAddrPort("198.51.100.4:5000"), []byte("game data"))
-	if len(r.ends) != 0 {
-		t.Fatal("a stranger was registered")
-	}
+	require.Empty(t, r.ends, "a stranger was registered")
 	// A rematch starts from fresh links.
 	r.receive(netip.AddrPortFrom(far, 5000), []byte("tag="+tag))
 	r.admit("hoster", "visitor", [2]netip.Addr{far, far})
-	if len(r.ends) != 0 || len(r.links) != 2 || r.links["#hoster&visitor"].tag == tag {
-		t.Fatal("the old link survived a rematch")
-	}
+	require.Empty(t, r.ends, "the old link survived a rematch")
+	require.Len(t, r.links, 2)
+	require.NotEqual(t, tag, r.links["#hoster&visitor"].tag)
+}
+
+// The probe tag is shared, so anyone at a player's address could otherwise take the match over.
+func TestActiveRelayEndpointIsKept(t *testing.T) {
+	r, _, _ := startRelay(t)
+	home, far := netip.MustParseAddr("203.0.113.9"), netip.MustParseAddr("198.51.100.4")
+	r.admit("Hoster", "Visitor", [2]netip.Addr{home, far})
+	link := r.links["#hoster&visitor"]
+	probe := []byte("tag=" + link.tag)
+	player, other := netip.AddrPortFrom(home, 5000), netip.AddrPortFrom(home, 6000)
+	r.receive(player, probe)
+	r.receive(other, probe)
+	require.Equal(t, player, link.end[0])
+	require.NotContains(t, r.ends, other)
+
+	link.seen[0] = time.Now().Add(-peerQuiet)
+	r.receive(other, probe)
+	require.Equal(t, other, link.end[0], "a silent endpoint can be replaced")
+	require.NotContains(t, r.ends, player)
 }
 
 func TestSettingsNameThePeerService(t *testing.T) {
 	l := &lobby{env: title.Env{PublicIP: netip.MustParseAddr("192.0.2.1")}}
-	if _, ok := l.configSettings()["MANG"]; ok {
-		t.Fatal("the peer service was announced without its port")
-	}
+	require.NotContains(t, l.configSettings(), "MANG", "the peer service was announced without its port")
 	l.peers = &peerRelay{}
-	if s := l.configSettings(); s["MANG"] != "192.0.2.1" || s["MANGP"] != "21002" {
-		t.Fatalf("settings: %v", s)
-	}
+	s := l.configSettings()
+	require.Equal(t, "192.0.2.1", s["MANG"])
+	require.Equal(t, "21002", s["MANGP"])
 }
