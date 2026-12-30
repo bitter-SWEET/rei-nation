@@ -136,9 +136,13 @@ every player, itself included (`0x2dac70`), and prints its own line without wait
 the server, so the adapter drops the copy to the sender. Commands to oneself are still
 delivered, and so is court chat, which the disc doesn't print itself (`0x329c30`).
 
-A private message or challenge between two players with a block answers `mesgimst`, as for a
-player who is not signed in. Players in the same game are exempt, because the clients set the
-match up with these messages. This rule is our own and is covered by automated tests only.
+A private message between two players with a block answers `mesgimst`, as for a player who is
+not signed in. Players in the same game are exempt, because the clients set the match up with
+these messages. In PCSX2 a blocked player's challenge did not reach the other player, but the
+challenger saw no error and waited in the challenge lobby. The adapter therefore now answers a
+refused challenge with the disc's own `ignore` command, which shows "<name> has ignored your
+challenge request." (`0x2d99c0`). That text is not yet checked in PCSX2. A court still announces
+a blocked player's public challenge, and its player list still offers Challenge.
 
 ### Court passwords
 
@@ -366,8 +370,8 @@ first sends a `ROST` without a flag, then the invite a second later. `ADMN`, and
 `budd` push for tournament opponents (`0x4f73c8`), are not used.
 
 The adapter checks for a block, or an ended friendship, before each presence change, since another
-title may have made one. The watcher then sees the player go offline. A block also ends the open invites
-between the two players.
+title may have made one. The watcher then sees the player go offline. A block also ends the open `GINV` invites
+between the two players, which is covered by automated tests only.
 
 ## Match reports and records
 

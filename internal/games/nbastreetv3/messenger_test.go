@@ -599,7 +599,10 @@ func TestBlockedPlayerCannotChallenge(t *testing.T) {
 	until(host, "+gam")
 	until(guest, "+gam")
 	for from, to := range map[testClient]string{host: "Visitor", guest: "Hoster"} {
-		from.send("mesg", map[string]string{"PRIV": to, "TEXT": "challenge", "ATTR": "N3"})
+		from.send("mesg", map[string]string{"PRIV": to, "TEXT": "CMD=challenge", "ATTR": "N3"})
+		from.expect("mesg", nil)
+		from.expect("+msg", map[string]string{"N": to, "T": "ignore", "F": "P3"})
+		from.send("mesg", map[string]string{"PRIV": to, "TEXT": "abortChal", "ATTR": "N3"})
 		from.expect("mesgimst", nil)
 	}
 	guest.send("gjoi", map[string]string{"NAME": "Run It"})

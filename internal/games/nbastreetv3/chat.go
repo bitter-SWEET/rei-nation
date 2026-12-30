@@ -16,7 +16,9 @@ const (
 	flagPrivate = 1 << 16
 	// flagGameChat marks challenge lobby chat, sent privately to each player (0x2dac70).
 	flagGameChat = 1 << 29
-	maxChatText  = 255
+	// flagCommand marks a match command, such as a challenge, rather than chat (0x2d8c90).
+	flagCommand = 1 << 30
+	maxChatText = 255
 )
 
 func parseFlags(s string) uint32 {
@@ -53,6 +55,12 @@ func (l *lobby) message(ctx context.Context, p *player, f map[string]string) {
 	flags := parseFlags(f["ATTR"])
 	if target := nameValue(f["PRIV"]); target != "" {
 		to := l.online[strings.ToLower(target)]
+		if blocked && flags&flagCommand != 0 && strings.Contains(text, "challenge") {
+			// The disc shows "<name> has ignored your challenge request." (0x2d99c0).
+			p.client.Send(aries.Reply("mesg", nil))
+			p.client.Send(chatFrame(target, "ignore", flagCommand|flagPrivate))
+			return
+		}
 		if to == nil || blocked {
 			p.client.Send(aries.Reply("mesgimst", nil))
 			return
@@ -66,11 +74,11 @@ func (l *lobby) message(ctx context.Context, p *player, f map[string]string) {
 			g.invited[to.personaID] = true
 			to.client.Send(aries.Reply("+gam", g.record(nil)))
 		}
-		to.client.Send(chatFrame(p, text, flags|flagPrivate))
+		to.client.Send(chatFrame(p.persona, text, flags|flagPrivate))
 		return
 	}
 	p.client.Send(aries.Reply("mesg", nil))
-	msg := chatFrame(p, text, flags&^flagPrivate)
+	msg := chatFrame(p.persona, text, flags&^flagPrivate)
 	for _, member := range l.online {
 		if member.room == p.room {
 			member.client.Send(msg)
@@ -100,6 +108,6 @@ func (l *lobby) messageBlocked(ctx context.Context, p *player, target string) bo
 	return err != nil || !allowed
 }
 
-func chatFrame(from *player, text string, flags uint32) aries.Frame {
-	return aries.Reply("+msg", map[string]string{"N": from.persona, "T": text, "F": formatFlags(flags)})
+func chatFrame(from string, text string, flags uint32) aries.Frame {
+	return aries.Reply("+msg", map[string]string{"N": from, "T": text, "F": formatFlags(flags)})
 }
