@@ -504,6 +504,10 @@ so the server isn't expected to support them.
   but only the same unopened menus lead to them, and their medal and trophy icons are missing.
   The trophies in the offline game are separate.
 
+EA's website did list [weekly event nights](https://web.archive.org/web/20070109234444/http://www.easportsbig.com/games/nbastreetv3/onlineplay/home/onlineevents.jsp?ncc=1)
+for the game. They were played as normal online games. No page for a tournament with brackets or
+sign-ups was found in the archive, which has gaps.
+
 Why this code is there is an inference: it looks left over from online menus that EA shared
 between games. The default news address, for example, is a FIFA 05 page.
 
