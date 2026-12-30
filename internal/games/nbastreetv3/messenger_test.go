@@ -477,6 +477,35 @@ func TestMessengerSharesPresenceWithOtherTitles(t *testing.T) {
 	quiet(host, "EPGT", nil)
 }
 
+// The disc signs in to Messenger with its first key even after its lobby has reconnected.
+func TestMessengerKeyOutlivesTheLobbySocket(t *testing.T) {
+	t.Parallel()
+	lobby, friends := startMessenger(t)
+	c := signIn(t, lobby, "host", "Hoster")
+	c.send("pers", map[string]string{"PERS": "Hoster"})
+	key := until(c, "pers").Fields()["LKEY"]
+	c.c.Close()
+	require.Eventually(t, func() bool { // The key works only while the persona is in the lobby.
+		m := dial(t, friends)
+		m.send("AUTH", map[string]string{"USER": "Hoster", "LKEY": key})
+		f, err := m.read()
+		return err == nil && f.Tag == "AUTH" && f.Code != [4]byte{}
+	}, 3*time.Second, 10*time.Millisecond)
+	signBackIn(t, lobby, "host", "Hoster")
+	joinMessenger(t, friends, key)
+}
+
+func TestMessengerKey(t *testing.T) {
+	t.Parallel()
+	a := storage.Account{ID: 1, Hash: "$2a$10$synthetic"}
+	key := messengerKey(a, 4)
+	require.Len(t, key, 64)
+	require.Equal(t, key, messengerKey(a, 4), "a restarted server makes the same key")
+	require.NotEqual(t, key, messengerKey(a, 5), "another persona")
+	a.Hash = "$2a$10$changed"
+	require.NotEqual(t, key, messengerKey(a, 4), "a changed password")
+}
+
 // befriend makes two signed-in players friends and reads everything that causes.
 func befriend(host, guest testClient) {
 	host.send("RADM", map[string]string{"ID": "1", "USER": "Visitor"})

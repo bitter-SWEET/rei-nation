@@ -2,7 +2,8 @@ package nbastreetv3
 
 import (
 	"context"
-	"crypto/rand"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -231,6 +232,14 @@ func (l *lobby) releasePersona(p *player) {
 	p.persona, p.personaID, p.lkey = "", 0, ""
 }
 
+// messengerKey is the same at every sign-in, also after a server restart, until the password
+// changes. The disc keeps the key from Select Persona when its lobby reconnects (0x350c40).
+func messengerKey(a storage.Account, persona int64) string {
+	mac := hmac.New(sha256.New, []byte(a.Hash)) // Salted, so the key gives nothing away about the password.
+	fmt.Fprintf(mac, "%s Messenger key %d", gameKey, persona)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func (l *lobby) enterLobby(p *player, identity storage.Persona, record string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -243,9 +252,7 @@ func (l *lobby) enterLobby(p *player, identity storage.Persona, record string) {
 		l.releasePersona(p)
 	}
 	if p.personaID != identity.ID || p.lkey == "" {
-		var token [32]byte
-		rand.Read(token[:])
-		p.lkey = hex.EncodeToString(token[:])
+		p.lkey = messengerKey(p.account, identity.ID)
 		p.client.Log().Info("lobby signed in", "persona", identity.Name, "persona_id", identity.ID)
 	}
 	p.persona, p.personaID, p.record = identity.Name, identity.ID, record

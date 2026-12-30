@@ -138,11 +138,12 @@ delivered, and so is court chat, which the disc doesn't print itself (`0x329c30`
 
 A private message between two players with a block answers `mesgimst`, as for a player who is
 not signed in. Players in the same game are exempt, because the clients set the match up with
-these messages. In PCSX2 a blocked player's challenge did not reach the other player, but the
-challenger saw no error and waited in the challenge lobby. The adapter therefore now answers a
-refused challenge with the disc's own `ignore` command, which shows "<name> has ignored your
-challenge request." (`0x2d99c0`). That text is not yet checked in PCSX2. A court still announces
-a blocked player's public challenge, and its player list still offers Challenge.
+these messages. The disc shows nothing for that answer to a challenge, so the adapter answers a
+refused challenge with the disc's own `ignore` command (`0x2d99c0`). In PCSX2 the blocker saw no
+prompt, and the challenger's court chat got "Server <name> has ignored your challenge request.".
+The Challenge Lobby covers that chat and stays empty itself, so the challenger reads the line only
+after minimizing the lobby with R1 or leaving it. A court still announces a blocked player's public
+challenge, and its player list still offers Challenge.
 
 ### Court passwords
 
@@ -336,6 +337,13 @@ title's name, through the shared [presence](../../services/presence.md).
 `TITL` is the game title that the script compares with a friend's to tell a cross-game invite. The server
 sends `PING` and the disc returns it, except during a match, when it sends nothing. After the match it goes on
 with `EPGT`, `RGET` and `PSET` and does not send `AUTH` again, so the server must keep the socket open. Each request has a fixed `ID` that the reply repeats.
+
+The disc stores `LKEY` only when the player selects a persona (`0x350c40`), not when the lobby
+reconnects after a match. The key is therefore the same at every sign-in until the account's
+password changes. It is an HMAC of the persona ID with the stored password hash, and works only
+while the persona is in the lobby. In PCSX2, after a server restart during a match, both discs first
+reopened the Messenger socket without `AUTH`. One later sent `AUTH` with its old key, which the
+server refused when keys were still random. The new key is covered by automated tests only.
 
 | Command | Use |
 | --- | --- |
