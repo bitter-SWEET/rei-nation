@@ -136,14 +136,14 @@ func (l *lobby) profile(ctx context.Context, p *player, field string) {
 // as the cbal handler (0x2e68d0) parses the same profile body as gpro.
 func (l *lobby) createBaller(ctx context.Context, p *player, body string) {
 	l.mu.Lock()
-	id := p.personaID
+	name, id := p.persona, p.personaID
 	l.mu.Unlock()
 	baller := keepLines(body, ballerFields)
 	if id == 0 || len(baller) > maxBaller || strings.ContainsRune(baller, 0) || !strings.Contains(baller, "BVER=") {
 		p.client.Send(aries.Reply("cbalfail", nil))
 		return
 	}
-	if err := l.setPersonaText(ctx, id, ballerKey, baller); err != nil {
+	if err := l.savePurchase(ctx, id, ballerKey, baller); err != nil {
 		l.storeFailure(p.client, "cbal", err)
 		return
 	}
@@ -153,24 +153,54 @@ func (l *lobby) createBaller(ctx context.Context, p *player, body string) {
 		return
 	}
 	p.client.Send(reply)
+	l.refreshRecord(ctx, name, id)
+}
+
+// savePurchase stores a baller or court together with the Street Points it cost.
+// COST is what the player spent since the last upload (0x2e6850, 0x2e7000).
+func (l *lobby) savePurchase(ctx context.Context, persona int64, key, lines string) error {
+	l.resultMu.Lock()
+	defer l.resultMu.Unlock()
+	saved, err := l.numbers(ctx, persona)
+	if err != nil {
+		return err
+	}
+	updates := []storage.StatUpdate{{Key: key, Value: "0", Text: &lines}}
+	f := aries.Frame{Body: lines}.Fields()
+	if key == ballerKey && f["BNEW"] == "1" {
+		// "You will lose all Reputation, Points and Clothing", as the disc warns.
+		updates = append(updates, setNumber(repKey, startingRep), setNumber(balanceKey, 0))
+	} else if cost := atoiDefault(f["COST"], 0); cost > 0 {
+		updates = append(updates, setNumber(balanceKey, max(saved[balanceKey]-cost, 0)))
+	}
+	return l.stats.UpdateStats(ctx, gameKey, persona, updates)
 }
 
 // saveLines stores an upload whose handler reads only the reply status: ccrt (0x2e7078),
 // ctms (0x2e6c90) and ctbk (0x2e5720). Without a reply the client reports a connection error.
 func (l *lobby) saveLines(ctx context.Context, p *player, tag, key, required string, fields map[string]bool, body string) {
 	l.mu.Lock()
-	id := p.personaID
+	name, id := p.persona, p.personaID
 	l.mu.Unlock()
 	lines := keepLines(body, fields)
 	if id == 0 || len(lines) > maxBaller || strings.ContainsRune(lines, 0) || !strings.Contains(lines, required+"=") {
 		p.client.Send(aries.Reply(tag+"fail", nil))
 		return
 	}
-	if err := l.setPersonaText(ctx, id, key, lines); err != nil {
+	var err error
+	if key == courtKey {
+		err = l.savePurchase(ctx, id, key, lines)
+	} else {
+		err = l.setPersonaText(ctx, id, key, lines)
+	}
+	if err != nil {
 		l.storeFailure(p.client, tag, err)
 		return
 	}
 	p.client.Send(aries.Reply(tag, nil))
+	if key == courtKey {
+		l.refreshRecord(ctx, name, id)
+	}
 }
 
 // loadCourt answers gcrt with the court lines of the named player (0x2e55e0).

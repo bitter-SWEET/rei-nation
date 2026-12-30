@@ -39,6 +39,16 @@ const (
 	attributes    = 10
 )
 
+// Rep and Street Points are our own rules, explained in online-map.md under "Rep and Street Points".
+const (
+	repKey, balanceKey = "rep", "balance"
+	startingRep        = 100 // Above 0, because a win against 0 Rep gains nothing.
+	minRep, maxRep     = 1, 9999
+	maxRepChange       = 100
+	winPoints          = 500
+	lossPoints         = 100
+)
+
 // recordKeys are the win, loss and disconnect stats of each GAMEMODE.
 var recordKeys = [...]struct{ win, loss, disconnect string }{
 	worldChallenge: {"wwin", "wloss", "wdisc"},
@@ -47,10 +57,9 @@ var recordKeys = [...]struct{ win, loss, disconnect string }{
 }
 
 // recordSlots place the stats in STAT, in the order of the disc's NBASTREET3 list (0x2f2724).
-// Slots 2 (rep) and 15 (balance) stay 0 because how retail awarded them is unknown.
 var recordSlots = map[string]int{
-	"games": 1, "wwin": 3, "wloss": 4, "wdisc": 6, "ewin": 9, "eloss": 10, "edisc": 11,
-	"nwin": 12, "nloss": 13, "ndisc": 14,
+	"games": 1, repKey: 2, "wwin": 3, "wloss": 4, "wdisc": 6, "forfeits": 7, "ewin": 9, "eloss": 10, "edisc": 11,
+	"nwin": 12, "nloss": 13, "ndisc": 14, balanceKey: 15,
 }
 
 // playerStats are the stats screen rows. The best game goes in slot and the total in slot+1.
@@ -76,16 +85,61 @@ func (l *lobby) rememberMatch(g *match) {
 	}
 }
 
+// quitFromMenu is the DISCn of a player who chose Quit, which both consoles report
+// (0x2d6218). 1 is a lost connection.
+const quitFromMenu = 2
+
 type playerResult struct {
-	score        int
-	disconnected bool
-	stats        []int // In playerStats order, nil for a dunk contest.
+	score int
+	left  int   // DISCn, 0 for a player who stayed.
+	stats []int // In playerStats order, nil for a dunk contest.
 }
 
 type matchResult struct {
 	mode     int
 	finished bool
 	players  [2]playerResult // In startedMatch order.
+}
+
+type outcome int
+
+const (
+	undecided outcome = iota
+	won
+	lost
+	forfeited
+	disconnected
+)
+
+// outcome of player i. A quit is a loss, as the disc warns, and a win for the player who stayed.
+func (r matchResult) outcome(i int) outcome {
+	own, other := r.players[i], r.players[1-i]
+	switch {
+	case r.finished && own.score > other.score:
+		return won
+	case r.finished:
+		return lost
+	case own.left == quitFromMenu:
+		return forfeited
+	case other.left == quitFromMenu:
+		return won
+	case own.left != 0:
+		return disconnected
+	}
+	return undecided
+}
+
+// repAfter is the disc's offline rule (0x2be3e0): a win gains 8 times the opponent's
+// Rep over your own and a loss costs 4 times the reverse, rounded up and at most 100.
+func repAfter(own, other int, o outcome) int {
+	own, other = max(own, minRep), max(other, minRep)
+	switch o {
+	case won:
+		return min(own+min((8*other+own-1)/own, maxRepChange), maxRep)
+	case lost, forfeited:
+		return max(own-min((4*own+other-1)/other, maxRepChange), minRep)
+	}
+	return own
 }
 
 // reportMatch answers rank. The client ignores the reply (0x33f078).
@@ -159,7 +213,7 @@ func parseReport(m *startedMatch, f map[string]string) (matchResult, bool) {
 		}
 		seen[i] = true
 		r.players[i].score = score
-		r.players[i].disconnected = atoiDefault(f["DISC"+suffix], 0) != 0
+		r.players[i].left = atoiDefault(f["DISC"+suffix], 0)
 		if atoiDefault(f["GAMETYPE"], 0) == dunkContest {
 			continue // Its fields count other things than the stats screen shows.
 		}
@@ -175,7 +229,7 @@ func parseReport(m *startedMatch, f map[string]string) (matchResult, bool) {
 	if target := atoiDefault(f["WINSCORE"], 0); target > 0 {
 		r.finished = max(a.score, b.score) >= target
 	} else {
-		r.finished = !a.disconnected && !b.disconnected
+		r.finished = a.left == 0 && b.left == 0
 	}
 	r.finished = r.finished && a.score != b.score
 	return r, true
@@ -186,77 +240,115 @@ func reportNumber(s string) (int, bool) {
 	return n, err == nil && n >= 0 && n <= maxStat
 }
 
-// saveResult adds one match to both players. An unfinished one counts only as
+// saveResult adds one match to both players. Without a winner it counts only as
 // played, and as a disconnect for whoever the report flags.
 func (l *lobby) saveResult(ctx context.Context, m *startedMatch, r matchResult, sameStart bool) {
 	if l.stats == nil {
 		return
 	}
-	l.resultMu.Lock()
-	defer l.resultMu.Unlock()
-	for i, player := range r.players {
-		keys := recordKeys[r.mode]
-		// The zeros put a player without a win on the rankings too.
-		counts := map[string]int{"games": 1, keys.win: 0, keys.loss: 0, keys.disconnect: 0}
-		switch {
-		case r.finished && player.score > r.players[1-i].score:
-			counts[keys.win] = 1
-		case r.finished:
-			counts[keys.loss] = 1
-		case player.disconnected:
-			counts[keys.disconnect] = 1
-		}
-		if err := l.addStats(ctx, m.ids[i], counts, player.stats); err != nil {
-			l.env.Log.Warn("could not save result", "error_type", fmt.Sprintf("%T", err))
-			return
-		}
+	if !l.storeResult(ctx, m, r) {
+		return
 	}
-	l.refreshRecords(ctx, m)
+	for i, id := range m.ids {
+		l.refreshRecord(ctx, m.names[i], id)
+	}
 	l.env.Log.Info("result saved", "mode", r.mode, "finished", r.finished,
+		"forfeit", r.outcome(0) == forfeited || r.outcome(1) == forfeited,
 		"start_time_matches", sameStart, "score", fmt.Sprintf("%d-%d", r.players[0].score, r.players[1].score))
 }
 
-// refreshRecords sends the new totals to everyone in a court with either player.
-// It is called with resultMu.
-func (l *lobby) refreshRecords(ctx context.Context, m *startedMatch) {
+func (l *lobby) storeResult(ctx context.Context, m *startedMatch, r matchResult) bool {
+	l.resultMu.Lock()
+	defer l.resultMu.Unlock()
+	var saved [2]map[string]int // Both from before the match, because each Rep change needs the other's.
 	for i, id := range m.ids {
-		saved, err := l.numbers(ctx, id)
-		if err != nil {
+		var err error
+		if saved[i], err = l.numbers(ctx, id); err != nil {
 			l.env.Log.Warn("could not load record", "error_type", fmt.Sprintf("%T", err))
-			return
+			return false
 		}
-		l.mu.Lock()
-		if p := l.online[strings.ToLower(m.names[i])]; p != nil && p.personaID == id {
-			p.record = recordText(saved)
-			if p.room != nil {
-				for member := range p.room.members {
-					member.client.Send(aries.Reply("+usr", l.playerInfo(p)))
-				}
-			}
+	}
+	for i, player := range r.players {
+		keys, o := recordKeys[r.mode], r.outcome(i)
+		// The zeros put a player without a win on the rankings too.
+		counts := map[string]int{"games": 1, keys.win: 0, keys.loss: 0, keys.disconnect: 0}
+		switch o {
+		case won:
+			counts[keys.win] = 1
+		case lost:
+			counts[keys.loss] = 1
+		case forfeited:
+			counts[keys.loss], counts["forfeits"] = 1, 1
+		case disconnected:
+			counts[keys.disconnect] = 1
 		}
-		l.mu.Unlock()
+		updates := matchUpdates(saved[i], counts, player.stats)
+		if r.mode == worldChallenge {
+			rep := repAfter(saved[i][repKey], saved[1-i][repKey], o)
+			updates = append(updates, setNumber(repKey, rep),
+				setNumber(balanceKey, saved[i][balanceKey]+points(o)))
+		}
+		if err := l.stats.UpdateStats(ctx, gameKey, m.ids[i], updates); err != nil {
+			l.env.Log.Warn("could not save result", "error_type", fmt.Sprintf("%T", err))
+			return false
+		}
+	}
+	return true
+}
+
+// points are the Street Points a World Challenge pays.
+func points(o outcome) int {
+	switch o {
+	case won:
+		return winPoints
+	case lost:
+		return lossPoints
+	}
+	return 0
+}
+
+// refreshRecord sends the new totals to everyone in a court with the player.
+func (l *lobby) refreshRecord(ctx context.Context, name string, id int64) {
+	l.resultMu.Lock() // Keeps an older read from replacing a newer one.
+	defer l.resultMu.Unlock()
+	saved, err := l.numbers(ctx, id)
+	if err != nil {
+		l.env.Log.Warn("could not load record", "error_type", fmt.Sprintf("%T", err))
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	p := l.online[strings.ToLower(name)]
+	if p == nil || p.personaID != id {
+		return
+	}
+	p.record = recordText(saved)
+	if p.room != nil {
+		for member := range p.room.members {
+			member.client.Send(aries.Reply("+usr", l.playerInfo(p)))
+		}
 	}
 }
 
-func (l *lobby) addStats(ctx context.Context, persona int64, counts map[string]int, stats []int) error {
+func matchUpdates(saved, counts map[string]int, stats []int) []storage.StatUpdate {
 	var updates []storage.StatUpdate
 	for key, n := range counts {
 		updates = append(updates, storage.StatUpdate{Key: key, Value: strconv.Itoa(n), Add: true})
 	}
 	if stats != nil {
-		saved, err := l.numbers(ctx, persona)
-		if err != nil {
-			return err
-		}
 		for i, s := range playerStats {
 			updates = append(updates, storage.StatUpdate{Key: s.key, Value: strconv.Itoa(stats[i]), Add: true},
-				storage.StatUpdate{Key: bestKey(s.key), Value: strconv.Itoa(max(stats[i], saved[bestKey(s.key)]))})
+				setNumber(bestKey(s.key), max(stats[i], saved[bestKey(s.key)])))
 		}
 	}
-	return l.stats.UpdateStats(ctx, gameKey, persona, updates)
+	return updates
 }
 
-// numbers reads every saved match stat of a persona.
+func setNumber(key string, n int) storage.StatUpdate {
+	return storage.StatUpdate{Key: key, Value: strconv.Itoa(n)}
+}
+
+// numbers reads every saved match stat of a persona. A saved Rep is never 0.
 func (l *lobby) numbers(ctx context.Context, persona int64) (map[string]int, error) {
 	if l.stats == nil {
 		return nil, errNoStats
@@ -275,6 +367,9 @@ func (l *lobby) numbers(ctx context.Context, persona int64) (map[string]int, err
 	saved := make(map[string]int, len(values))
 	for _, v := range values {
 		saved[v.Key] = atoiDefault(wholeNumber(v.Value), 0)
+	}
+	if saved[repKey] == 0 {
+		saved[repKey] = startingRep
 	}
 	return saved, nil
 }

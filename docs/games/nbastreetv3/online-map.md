@@ -24,7 +24,8 @@ tested on the same adapter before it moved there.
 | Courts, chat, challenges, View Challenges, Best Match, Play Now | ✅ two PCSX2 |
 | World Challenge, NBA Challenge, Exhibition | ✅ two PCSX2: full games, result saved once, both players back in the lobby |
 | Dunk contest | ✅ two PCSX2: World Challenge contests on courts 29 and 49, an Exhibition contest on court 41 |
-| Records, stats screens, leaderboards | ✅ two PCSX2. Rep, balance and forfeits always show 0 |
+| Records, stats screens, leaderboards | ✅ two PCSX2 |
+| Forfeits, Rep and Street Points | 🧪 automated tests. The amounts are our own, see [Rep and Street Points](#rep-and-street-points) |
 | Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. 🧪 A notice from EA Admin when a block stops your message. 🧪 Voice chat invites |
 | Court passwords, Player Feedback | ✅ two PCSX2 |
 | Removing a player from a court | 🧪 Needs the PCSX2 patch, see [Boot from room](#boot-from-room). The disc never offers it on its own |
@@ -33,7 +34,7 @@ tested on the same adapter before it moved there.
 | Friends' presence from other titles | 🧪 automated tests |
 | Relay for match and voice packets | ✅ match packets between two PCSX2 on one PC. 🧪 Voice, and two separate networks |
 | `REI_NATION_RELAY=off` | 🧪 automated tests |
-| Tournaments, roster updates, trophies | Not implemented |
+| Tournaments, roster updates, online trophies | Not in the retail game, see [Unused online code](#unused-online-code) |
 | Physical consoles | Not yet tested |
 
 ## Adapter
@@ -189,6 +190,9 @@ code at `0x341340`. Missing keys fall back to those defaults.
 | `NEWS_URL` | `http://easo.ea.com/easo/cso05/html/fifa05/news/en.txt` | Online news over HTTP. |
 | `FAQ_URL`, `TOS_URL`, `PRIVACY_URL`, `FNC_URL`, `ROSTER_URL`, `ROSTER_VER` | mixed | Web content and roster updates over HTTP. |
 | `TSTT`, `MNGT`, `CONNT`, `LFREQ`, `RFREQ`, `KEYPT`, `CHATN`, `XBOX_DELAY` | 30, 30, 30, 30, 30, 20, 40, 1000 | Timeouts and frequencies. |
+| `STARTING_REP` | 0 | Rep of a new baller (`0x2e64dc`). The adapter sends 100. |
+| `NBA_DRONE_THRESHOLD_REP`, `ALL_NBA_DRONE_THRESHOLD_REP`, `LEGEND_DRONE_THRESHOLD_REP` | 1000, 1500, 2000 | Rep of the host at which the computer teammates get better (`0x2e8030`). |
+| `MEDIUM_DIFFICULTY_THRESHOLD_REP`, `HARD_DIFFICULTY_THRESHOLD_REP` | 500, 800 | Rep of the host at which the difficulty rises (`0x2e8078`). |
 | `PROMO_TEXT`, `PROMO_COLOR`, `PROMO_LEN`, `WEB_OFFER`, `WEB_OFFER_DATE`, `NEWS_DATE`, `TICKER_SPEED`, `FANTASY`, `FANTASYON` | none | UI text and toggles. |
 
 ## Lobby, rooms and games
@@ -353,7 +357,7 @@ one for `ctms` (`0x2e6c90`), reads only the reply status.
 | `AUTH`, `WHEN` | From `+ses`. `WHEN` goes back as text (`%d.%d.%d %d:%02d:%02d`). |
 | `GAMEMODE` | 0 World Challenge, 1 NBA Challenge, 2 Exhibition, 3 Shoot Around (`0x278b98`). |
 | `GAMETYPE` | 0 for 3 on 3, 1 for a dunk contest (`0x278c08`). |
-| `VENUE`, `DISC`, `DISC0`, `DISC1`, `DISCTIME`, `DISCUNPLUG`, `DESYNC`, `PADUNPLUG`, `PADUNSTBL` | Court and disconnect flags. `DISC0` or `DISC1` is 1 for the player who dropped out. `DISCTIME` was 558692 and 561107 after a 9-minute game, so it looks like the match length in ms. |
+| `VENUE`, `DISC`, `DISC0`, `DISC1`, `DISCTIME`, `DISCUNPLUG`, `DESYNC`, `PADUNPLUG`, `PADUNSTBL` | Court and disconnect flags. `DISC0` or `DISC1` is 1 for a player whose connection was lost and 2 for one who chose Quit in the pause menu. The quitting console tells the other one, so both report 2 (`0x2d6218`, `0x2d5eb0`). `DISCTIME` was 558692 and 561107 after a 9-minute game, so it looks like the match length in ms. |
 | `NAMEn`, `ROOMn`, `SCOREn`, `TEAMn` | Per player. |
 | `WINSCORE`, `TEAM0SCR`, `TEAM1SCR`, `DUNKn`, `AODUNKSn`, `REBOUNDn`, `STEALSn`, `BLOCKn`, `SHOTSn`, `BASKETn`, `LSHOTSn`, `ALSHOTSn`, `TRICKPTn`, `GAMEBRKn` | 3 on 3 only. |
 | `BESTSTCn`, `DUNKn`, `TRICKn`, `FRBALLn`, `PROPn`, `FAILn`, `UNIQn` | Dunk contest only. |
@@ -378,9 +382,32 @@ court when a result is saved.
 
 The adapter's own choices: a match counts as a win or loss only when a score reaches
 `WINSCORE`, or with no disconnect flags when the report has no `WINSCORE`. Any other
-match adds one game, and a disconnect for the flagged player. Rep, balance and
-forfeits stay 0 because how retail awarded them is unknown. `STAT` has no dunk contest
+match adds one game, and a disconnect for the flagged player. `STAT` has no dunk contest
 slots, so a contest counts in the record of its `GAMEMODE`.
+
+Quitting is different. The disc warns that it "will result as a loss and may have an effect
+on your reputation", so the player who quits gets a loss and a forfeit, and the other a win.
+
+### Rep and Street Points
+
+The disc only stores and shows these online. The server adds them up, and how retail did
+that is unknown, so the rules below are ours. They apply to World Challenge, including its
+dunk contests, because that is the mode played with the player's own baller.
+
+| Rule | Ours | Based on |
+| --- | --- | --- |
+| Rep of a new baller | 100 | Ours alone. With the disc's default of 0, a win against another new baller would gain nothing. |
+| Rep for a win | 8 × opponent's Rep ÷ own Rep | The disc's offline rule (`0x2be3e0`), rounded up, at most 100. Two equal players: +8. |
+| Rep for a loss or forfeit | −4 × own Rep ÷ opponent's Rep | The same rule. Two equal players: −4. Rep stays between 1 and 9999. |
+| Street Points for a win | 500 | The disc's offline event table (`XDBEVENT.ADF`), where column 60 looks like the prize: 250 is the most common, then 500. A pair of shoes costs 750. |
+| Street Points for a loss | 100 | The smallest amount in that column. A forfeit pays nothing. |
+| Lost connection | No change | Ours alone. The report can't tell a pulled cable from a bad network. |
+
+Rep is `STAT` slot 2, and the client sends the host's back as `OPPARAM0`, which picks the
+computer teammates and difficulty. Street Points are slot 15 (`0x209248`), spent in
+Customization. `cbal` and `ccrt` send `COST`, what was spent since the last upload, and the
+adapter subtracts it. `cbal` with `BNEW=1` is a new baller. It resets Rep to 100 and Street
+Points to 0, because the disc warns "You will lose all Reputation, Points and Clothing".
 
 `EASO_LOBBY.SendScoreReport` is a second report builder with `REPT`, `SCORE0`,
 `SCORE1`, `VERS`, `SLUS`, `FROM`, `DISC`. The disc also has builders for `chal`, `quik`,
@@ -447,14 +474,24 @@ wins, and trick points, dunks, blocks, steals, rebounds and gamebreakers by tota
 by best game. Retail ranked players by points for World Challenge games, wins being worth more.
 A player appears after one saved match.
 
-## Tournaments
+## Unused online code
 
-`EASO_TOURNEY` opens a separate Aries connection (`0x4eb5c0`, product
-`EASOTourney 2.0`). It authenticates with `USER` and `AUTH`. The commands are
-`#cre`, `#new`, `#joi`, `#lea`, `#sea`, `#mem`, `#get`, `#del`, `#qwk`. Fields
-include `TID`, `FORMAT`, `ROUNDLEN`, `ROUND`, `TEAM` and `SEED`. The server
-address is passed in from script and has not been traced. Tournaments are not
-needed for a head-to-head game.
+The disc has online code for three features that players can't reach from the retail menus,
+so the server isn't expected to support them.
+
+- **Tournaments.** The menu script names `easn/tourney` screens that are not on the disc.
+  What is left is `EASO_TOURNEY`, a client on its own Aries connection (`0x4eb5c0`, product
+  `EASOTourney 2.0`). It authenticates with `USER` and `AUTH` and sends `#cre`, `#new`,
+  `#joi`, `#lea`, `#sea`, `#mem`, `#get`, `#del` and `#qwk`, with fields such as `TID`,
+  `FORMAT`, `ROUNDLEN`, `ROUND`, `TEAM` and `SEED`. The script passes in the server address.
+- **Roster updates.** Only generic menus that the game never opens ask for a new roster. The
+  last step is a stub that prints "Stubbed rosterDownloadComplete called".
+- **Online trophies and awards.** The stat book screens (`easn/statBook`) are on the disc,
+  but only the same unopened menus lead to them, and their medal and trophy icons are missing.
+  The trophies in the offline game are separate.
+
+Why this code is there is an inference: it looks left over from online menus that EA shared
+between games. The default news address, for example, is a FIFA 05 page.
 
 ## Other hosts
 

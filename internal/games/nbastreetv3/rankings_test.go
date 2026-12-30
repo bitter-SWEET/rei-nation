@@ -142,7 +142,7 @@ func TestOfflineProfileShowsRecord(t *testing.T) {
 	host.send("rank", report)
 	until(host, "rank")
 	host.c.Close()
-	const want = "0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0"
+	const want = "0,1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4"
 	// The first replies may still come from the closing socket's player.
 	if stat := strings.Join(profileSlots(t, guest, "hoster", "STAT"), ","); stat != want {
 		t.Errorf("gpro STAT = %s", stat)

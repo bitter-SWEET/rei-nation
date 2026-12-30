@@ -311,7 +311,7 @@ func TestAccountPersonaAndLobbyEntry(t *testing.T) {
 
 	// The lobby loads its own profile and saved settings right after pers.
 	c.send("gpro", map[string]string{"PERS": "\"big man\""})
-	if f := c.expect("gpro", map[string]string{"PERS": "Big Man", "STAT": hexList(make([]int, statSlots))}); strings.Contains(f.Body, "BVER") {
+	if f := c.expect("gpro", map[string]string{"PERS": "Big Man", "STAT": recordText(map[string]int{repKey: startingRep})}); strings.Contains(f.Body, "BVER") {
 		t.Fatal("new persona already has a baller")
 	}
 	c.send("gpro", map[string]string{"PERS": "Nobody"})
@@ -559,6 +559,8 @@ func TestTwoPlayersRoomAndGame(t *testing.T) {
 	guest.expect("userimst", nil)
 	guest.sendFrame(aries.Frame{Tag: "ccrt", Body: "COURT=%22Park%22\nCVER=2\nCLOCK=!x\nCOST=0"})
 	guest.expect("ccrt", nil)
+	guest.expect("+usr", nil)
+	host.expect("+usr", nil)
 	guest.send("gpro", map[string]string{"PERS": "Visitor"})
 	guest.expect("gpro", map[string]string{"COURT": "%22Park%22", "CVER": "2"})
 	host.send("gcrt", map[string]string{"PERS": "Visitor"})

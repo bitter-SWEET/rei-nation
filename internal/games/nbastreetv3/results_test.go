@@ -74,11 +74,11 @@ func TestMatchReportCountsOnce(t *testing.T) {
 	// Reading a profile on the reporting socket waits for its report to be handled.
 	profileSlots(t, host, "Hoster", "STAT")
 	stat := strings.Join(profileSlots(t, guest, "Hoster", "STAT"), ",")
-	if stat != "0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0" {
+	if stat != "0,1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4" {
 		t.Errorf("winner STAT = %s", stat)
 	}
 	stat = strings.Join(profileSlots(t, guest, "Visitor", "STAT"), ",")
-	if stat != "0,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0" {
+	if stat != "0,1,60,0,1,0,0,0,0,0,0,0,0,0,0,64" {
 		t.Errorf("loser STAT = %s", stat)
 	}
 	info := profileSlots(t, guest, "Hoster", "INFO")
@@ -97,17 +97,17 @@ func TestRecordReachesPlayerScreens(t *testing.T) {
 	t.Parallel()
 	host, guest, report := playMatch(t, startLobby(t))
 	guest.send("move", map[string]string{"IDENT": "2"})
-	if s := until(guest, "+usr").Fields()["S"]; s != "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0" {
+	if s := until(guest, "+usr").Fields()["S"]; s != "0,0,64,0,0,0,0,0,0,0,0,0,0,0,0,0" {
 		t.Fatalf("S before the report = %s", s)
 	}
 	host.send("rank", report)
 	until(host, "rank")
-	lost := "0,1,0,0,1,0,0,0,0,0,0,0,0,0,0,0"
-	if f := until(guest, "+usr").Fields(); f["N"] != "Visitor" || f["S"] != lost {
+	lostRecord := "0,1,60,0,1,0,0,0,0,0,0,0,0,0,0,64"
+	if f := until(guest, "+usr").Fields(); f["N"] != "Visitor" || f["S"] != lostRecord {
 		t.Errorf("court record = %s %s", f["N"], f["S"])
 	}
 	guest.send("user", map[string]string{"PERS": "Hoster"})
-	if s := until(guest, "user").Fields()["STAT"]; s != "0,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0" {
+	if s := until(guest, "user").Fields()["STAT"]; s != "0,1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4" {
 		t.Errorf("winner profile = %s", s)
 	}
 	guest.send("pers", map[string]string{"PERS": "Visitor"})
@@ -117,7 +117,7 @@ func TestRecordReachesPlayerScreens(t *testing.T) {
 	if loser["RANK"] != "2" {
 		t.Errorf("loser's RANK = %q", loser["RANK"])
 	}
-	if s := loser["STAT"]; s != lost {
+	if s := loser["STAT"]; s != lostRecord {
 		t.Errorf("record after signing in again = %s", s)
 	}
 }
@@ -126,20 +126,24 @@ func TestMatchReportOutcomes(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		change      map[string]string
-		host, guest string // STAT slots 1 to 14.
+		host, guest string // STAT slots 1 to 15.
 	}{
 		"NBA challenge": {map[string]string{"GAMEMODE": "1", "SCORE0": "3", "SCORE1": "21"},
-			"1,0,0,0,0,0,0,0,0,0,0,0,1,0", "1,0,0,0,0,0,0,0,0,0,0,1,0,0"},
+			"1,64,0,0,0,0,0,0,0,0,0,0,1,0,0", "1,64,0,0,0,0,0,0,0,0,0,1,0,0,0"},
 		"exhibition dunk contest": {map[string]string{"GAMEMODE": "2", "GAMETYPE": "1", "WINSCORE": "", "STEALS0": "", "STEALS1": ""},
-			"1,0,0,0,0,0,0,0,1,0,0,0,0,0", "1,0,0,0,0,0,0,0,0,1,0,0,0,0"},
+			"1,64,0,0,0,0,0,0,1,0,0,0,0,0,0", "1,64,0,0,0,0,0,0,0,1,0,0,0,0,0"},
 		"disconnect": {map[string]string{"SCORE0": "12", "SCORE1": "9", "DISC1": "1"},
-			"1,0,0,0,0,0,0,0,0,0,0,0,0,0", "1,0,0,0,0,1,0,0,0,0,0,0,0,0"},
+			"1,64,0,0,0,0,0,0,0,0,0,0,0,0,0", "1,64,0,0,0,1,0,0,0,0,0,0,0,0,0"},
+		"quit while ahead": {map[string]string{"SCORE0": "12", "SCORE1": "9", "DISC0": "2"},
+			"1,60,0,1,0,0,1,0,0,0,0,0,0,0,0", "1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4"},
+		"quit an exhibition": {map[string]string{"GAMEMODE": "2", "SCORE0": "12", "SCORE1": "9", "DISC1": "2"},
+			"1,64,0,0,0,0,0,0,1,0,0,0,0,0,0", "1,64,0,0,0,0,1,0,0,1,0,0,0,0,0"},
 		"players in the other order": {map[string]string{"NAME0": "Visitor", "NAME1": "Hoster"},
-			"1,0,0,1,0,0,0,0,0,0,0,0,0,0", "1,0,1,0,0,0,0,0,0,0,0,0,0,0"},
+			"1,60,0,1,0,0,0,0,0,0,0,0,0,0,64", "1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4"},
 		"other opponent": {map[string]string{"NAME1": "Nobody"},
-			"0,0,0,0,0,0,0,0,0,0,0,0,0,0", "0,0,0,0,0,0,0,0,0,0,0,0,0,0"},
+			"0,64,0,0,0,0,0,0,0,0,0,0,0,0,0", "0,64,0,0,0,0,0,0,0,0,0,0,0,0,0"},
 		"same player twice": {map[string]string{"NAME1": "Hoster"},
-			"0,0,0,0,0,0,0,0,0,0,0,0,0,0", "0,0,0,0,0,0,0,0,0,0,0,0,0,0"},
+			"0,64,0,0,0,0,0,0,0,0,0,0,0,0,0", "0,64,0,0,0,0,0,0,0,0,0,0,0,0,0"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -148,12 +152,59 @@ func TestMatchReportOutcomes(t *testing.T) {
 			host.send("rank", report)
 			until(host, "rank")
 			for persona, want := range map[string]string{"Hoster": tc.host, "Visitor": tc.guest} {
-				if got := strings.Join(profileSlots(t, host, persona, "STAT")[1:15], ","); got != want {
+				if got := strings.Join(profileSlots(t, host, persona, "STAT")[1:], ","); got != want {
 					t.Errorf("%s STAT = %s, want %s", persona, got, want)
 				}
 			}
 		})
 	}
+}
+
+func TestRepChange(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		own, other int
+		o          outcome
+		want       int
+	}{
+		{100, 100, won, 108}, {300, 100, won, 303}, {100, 1000, won, 180}, {1, 500, won, 101}, {9999, 9999, won, 9999},
+		{100, 100, lost, 96}, {300, 100, forfeited, 288}, {100, 1000, lost, 99}, {3000, 1, lost, 2900}, {2, 2, lost, 1},
+		{100, 100, disconnected, 100}, {100, 100, undecided, 100},
+	} {
+		if got := repAfter(tc.own, tc.other, tc.o); got != tc.want {
+			t.Errorf("Rep %d against %d with outcome %d = %d, want %d", tc.own, tc.other, tc.o, got, tc.want)
+		}
+	}
+}
+
+// The client reads STAT in the cbal reply, and keeps its own count after ccrt.
+func TestUploadsSpendStreetPoints(t *testing.T) {
+	t.Parallel()
+	host, _, report := playMatch(t, startLobby(t))
+	host.send("rank", report)
+	until(host, "rank")
+	record := func(want string) {
+		t.Helper()
+		if s := profileSlots(t, host, "Hoster", "STAT"); s[2]+" "+s[15] != want {
+			t.Errorf("Rep and Street Points = %s %s, want %s", s[2], s[15], want)
+		}
+	}
+	host.sendFrame(aries.Frame{Tag: "cbal", Body: "BVER=1\nBNEW=0\nCOST=200"})
+	if s := until(host, "cbal").Fields()["STAT"]; !strings.HasSuffix(s, ",12c") {
+		t.Errorf("STAT after spending 200 of 500 = %s", s)
+	}
+	host.sendFrame(aries.Frame{Tag: "ccrt", Body: "COURT=1\nCOST=50"})
+	until(host, "ccrt")
+	record("6c fa")
+	host.sendFrame(aries.Frame{Tag: "cbal", Body: "BVER=1\nBNEW=0\nCOST=-900"})
+	until(host, "cbal")
+	record("6c fa")
+	host.sendFrame(aries.Frame{Tag: "ccrt", Body: "COURT=1\nCOST=900"})
+	until(host, "ccrt")
+	record("6c 0")
+	host.sendFrame(aries.Frame{Tag: "cbal", Body: "BVER=1\nBNEW=1\nCOST=0"})
+	until(host, "cbal")
+	record("64 0")
 }
 
 func TestReportWithoutMatchIsIgnored(t *testing.T) {

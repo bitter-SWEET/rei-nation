@@ -86,7 +86,7 @@ type lobby struct {
 	games      map[int]*match
 	nextGame   int
 	started    map[int64]*startedMatch // Each persona's latest match, until the next one.
-	resultMu   sync.Mutex              // Serializes stat updates that keep a best game.
+	resultMu   sync.Mutex              // Serializes stat updates that depend on the saved values.
 	identityMu sync.Mutex              // Serializes persona selection and deletion.
 	accounts   storage.AccountManagementStore
 	profiles   storage.ProfileStore
@@ -288,6 +288,7 @@ func (l *lobby) configSettings() map[string]string {
 	settings := map[string]string{
 		"TSTT": "30", "MNGT": "30", "CONNT": "30", "LFREQ": "30", "RFREQ": "30",
 		"KEYPT": "20", "CHATN": "40",
+		"STARTING_REP": strconv.Itoa(startingRep), // A new baller's Rep on the client (0x2e64dc).
 	}
 	if l.env.AuxTCP[webPort] != nil {
 		settings["TOS_URL"] = l.webURL("/tos.txt")
