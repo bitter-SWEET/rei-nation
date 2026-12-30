@@ -165,6 +165,25 @@ func TestSecondReportRecoversAFailedSave(t *testing.T) {
 	}
 }
 
+// A save can work while its answer is lost. The other player's report must not count it again.
+func TestLostSaveAnswerCountsOnce(t *testing.T) {
+	t.Parallel()
+	addr, l := startLobbyRuntime(t)
+	host, guest, report := playMatch(t, addr)
+	l.env.Store.(*testStore).loseAnswer.Store(true)
+	for _, c := range []testClient{host, guest, host} {
+		c.send("rank", report)
+		until(c, "rank")
+	}
+	stat := strings.Join(profileSlots(t, guest, "Hoster", "STAT"), ",")
+	require.Equal(t, "0,1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4", stat, "winner")
+	stat = strings.Join(profileSlots(t, guest, "Visitor", "STAT"), ",")
+	require.Equal(t, "0,1,60,0,1,0,0,0,0,0,0,0,0,0,0,64", stat, "loser")
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	require.Equal(t, "0,1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4", l.online["hoster"].record, "the lobby's copy")
+}
+
 func TestRepeatedStartKeepsTheSavedResult(t *testing.T) {
 	t.Parallel()
 	host, guest, report := startMatch(t, startLobby(t))

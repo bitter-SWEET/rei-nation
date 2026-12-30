@@ -2,12 +2,14 @@ package nbastreetv3
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,8 +39,10 @@ type testStore struct {
 	social   testSocial
 	// saveMatch, when set, runs before each match is saved and can refuse it.
 	saveMatch atomic.Pointer[func() error]
-	noMailbox atomic.Bool
-	noBuddies atomic.Bool
+	// loseAnswer makes the next match save report an error although it worked.
+	loseAnswer atomic.Bool
+	noMailbox  atomic.Bool
+	noBuddies  atomic.Bool
 }
 
 type testPersona struct {
@@ -113,16 +117,27 @@ func (s *testStore) UpdateStats(_ context.Context, title string, persona int64, 
 	return nil
 }
 
-func (s *testStore) UpdateMatchStats(ctx context.Context, title string, players []storage.PersonaUpdates) error {
+func (s *testStore) UpdateMatchStats(ctx context.Context, title, match string, players []storage.PersonaUpdates) error {
 	if hook := s.saveMatch.Load(); hook != nil {
 		if err := (*hook)(); err != nil {
 			return err
 		}
 	}
 	for _, p := range players {
+		key := title + "/" + strconv.FormatInt(p.Persona, 10) + "/last_match"
+		s.mu.Lock()
+		saved := s.texts[key] == match
+		s.texts[key] = match
+		s.mu.Unlock()
+		if saved {
+			return storage.ErrMatchSaved
+		}
 		if err := s.UpdateStats(ctx, title, p.Persona, p.Updates); err != nil {
 			return err
 		}
+	}
+	if s.loseAnswer.CompareAndSwap(true, false) {
+		return errors.New("connection lost")
 	}
 	return nil
 }
@@ -498,8 +513,7 @@ func TestSilentSocketsEndWithTheListener(t *testing.T) {
 		s.pending[near] = true
 	}
 	s.mu.Unlock()
-	_, err = dial(t, ln.Addr().String()).read()
-	require.Error(t, err, "a socket over the limit stayed open")
+	requireClosed(t, dial(t, ln.Addr().String()), "a socket over the limit stayed open")
 	cancel()
 	select {
 	case err := <-done:
@@ -507,8 +521,15 @@ func TestSilentSocketsEndWithTheListener(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		require.Fail(t, "the listener still waits for a silent socket")
 	}
-	_, err = silent.read()
-	require.Error(t, err)
+	requireClosed(t, silent, "the listener left a silent socket open")
+}
+
+// requireClosed fails when a read only ran into its deadline, because the socket is still open.
+func requireClosed(t *testing.T, c testClient, message string) {
+	t.Helper()
+	_, err := c.read()
+	require.Error(t, err, message)
+	require.NotErrorIs(t, err, os.ErrDeadlineExceeded, message)
 }
 
 func signIn(t *testing.T, addr, account, persona string) testClient {

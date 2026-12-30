@@ -194,13 +194,22 @@ func TestMatchStatsSaveTogether(t *testing.T) {
 		require.NoError(t, err)
 		return values[0].Value
 	}
-	require.Error(t, p.UpdateMatchStats(ctx, title, []storage.PersonaUpdates{{Persona: ps[0].ID, Updates: win},
+	require.Error(t, p.UpdateMatchStats(ctx, title, "a", []storage.PersonaUpdates{{Persona: ps[0].ID, Updates: win},
 		{Persona: ps[1].ID, Updates: []storage.StatUpdate{{Key: "games", Value: "many"}}}}))
 	require.Equal(t, "0.0000", games(0), "the first player's change was kept after the second failed")
-	require.NoError(t, p.UpdateMatchStats(ctx, title,
-		[]storage.PersonaUpdates{{Persona: ps[0].ID, Updates: win}, {Persona: ps[1].ID, Updates: win}}))
+	both := []storage.PersonaUpdates{{Persona: ps[0].ID, Updates: win}, {Persona: ps[1].ID, Updates: win}}
+	require.NoError(t, p.UpdateMatchStats(ctx, title, "a", both), "a save that failed can be tried again")
+	require.ErrorIs(t, p.UpdateMatchStats(ctx, title, "a", both), storage.ErrMatchSaved)
 	require.Equal(t, "1.0000", games(0))
 	require.Equal(t, "1.0000", games(1))
+
+	// The first player's next match must not let the old one count again for the second.
+	require.NoError(t, p.UpdateMatchStats(ctx, title, "b", both[:1]))
+	require.ErrorIs(t, p.UpdateMatchStats(ctx, title, "a", both), storage.ErrMatchSaved)
+	require.Equal(t, "2.0000", games(0))
+	require.Equal(t, "1.0000", games(1))
+	require.NoError(t, p.UpdateMatchStats(ctx, title, "c", both))
+	require.Equal(t, "3.0000", games(0))
 }
 
 func TestAccountProfile(t *testing.T) {

@@ -190,6 +190,12 @@ func startMessengerWith(t *testing.T, opts aries.ServeOptions) (lobbyAddr, frien
 
 func startMessengerShared(t *testing.T, opts aries.ServeOptions, hub *presence.Hub) (lobbyAddr, friendsAddr string, store *testStore) {
 	t.Helper()
+	lobbyAddr, friendsAddr, l := startMessengerRuntime(t, opts, hub)
+	return lobbyAddr, friendsAddr, l.env.Store.(*testStore)
+}
+
+func startMessengerRuntime(t *testing.T, opts aries.ServeOptions, hub *presence.Hub) (lobbyAddr, friendsAddr string, l *lobby) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	listen := func() net.Listener {
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -197,7 +203,7 @@ func startMessengerShared(t *testing.T, opts aries.ServeOptions, hub *presence.H
 		return ln
 	}
 	ln, buddy := listen(), listen()
-	store = newTestStore()
+	store := newTestStore()
 	store.social = testSocial{friends: make(map[[2]string]bool), blocked: make(map[[2]string]bool)}
 	h := Definition().New(title.Env{
 		PublicIP: netip.MustParseAddr("127.0.0.1"), Info: Definition().Info, Store: store,
@@ -213,7 +219,7 @@ func startMessengerShared(t *testing.T, opts aries.ServeOptions, hub *presence.H
 			assert.NoError(t, <-done)
 		}
 	})
-	return ln.Addr().String(), buddy.Addr().String(), store
+	return ln.Addr().String(), buddy.Addr().String(), h
 }
 
 // quiet returns the next frame that is not a Messenger keepalive.
@@ -515,6 +521,20 @@ func TestBlockFromAnotherTitleHidesPresence(t *testing.T) {
 	quiet(host, "PGET", map[string]string{"USER": "Visitor", "SHOW": "DISC", "PROD": ""})
 	setPresence(guest, "Lobby")
 	settled(host)
+}
+
+// A player can come online in another title after pushPresence saw them offline, which needs no check.
+func TestPresenceIsSentAsChecked(t *testing.T) {
+	t.Parallel()
+	hub := presence.New()
+	lobby, addr, l := startMessengerRuntime(t, messengerOptions, hub)
+	host := openMessenger(t, lobby, addr, "host", "Hoster")
+	m := l.friends
+	m.mu.Lock()
+	hub.Set("gera", "Visitor", map[string]string{"SHOW": "CHAT", "TITL": "GoldenEye"})
+	m.pushPresence(context.Background(), m.online["Hoster"], "Visitor", nil)
+	m.mu.Unlock()
+	quiet(host, "PGET", map[string]string{"USER": "Visitor", "SHOW": "DISC", "TITL": messengerTitle})
 }
 
 func TestWatchedStrangerIsFollowedAcrossTitles(t *testing.T) {

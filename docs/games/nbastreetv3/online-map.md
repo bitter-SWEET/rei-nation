@@ -397,7 +397,9 @@ one for `ctms` (`0x2e6c90`), reads only the reply status.
 Both clients report the same match. `results.go` keeps the two players of each
 started game, saves the first valid report and ignores the second. Both are answered after the save, so the
 stats and Customization screens have the new totals. The record is in
-memory, so a report that arrives after a server restart is not counted.
+memory, so a report that arrives after a server restart is not counted. Each match also has a
+random key that is saved with both players' totals. If the save works but its answer is lost, the
+second report finds that key and does not count the match again.
 
 The totals go back as `l*` text, comma-separated hex numbers (`0x4e3a58`). Each screen
 has its own source. The stats screen reads `gpro`, the user profile reads `STAT` in the

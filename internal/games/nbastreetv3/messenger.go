@@ -276,9 +276,10 @@ func (m *messenger) remotePresence(ctx context.Context, name string) {
 	if m.localPresence(name) != nil {
 		return
 	}
+	status := m.status(name)
 	for _, viewer := range m.online {
 		if viewer.watch[name] != 0 {
-			m.pushPresence(ctx, viewer, name)
+			m.pushPresence(ctx, viewer, name, status)
 		}
 	}
 }
@@ -288,17 +289,19 @@ func (m *messenger) publish(name string) {
 	m.lobby.env.Presence.Set(gameKey, name, m.localPresence(name))
 	ctx, cancel := context.WithTimeout(context.Background(), storeTimeout)
 	defer cancel()
+	status := m.status(name)
 	for _, viewer := range m.online {
 		if viewer.watch[name] != 0 {
-			m.pushPresence(ctx, viewer, name)
+			m.pushPresence(ctx, viewer, name, status)
 		}
 	}
 }
 
 // pushPresence sends a change to a viewer. Another title may have ended the friendship or
-// added a block since the watch began, and then the viewer sees the player go offline.
-func (m *messenger) pushPresence(ctx context.Context, viewer *friendClient, name string) {
-	if m.status(name) != nil {
+// added a block since the watch began, and then the viewer sees the player go offline. The
+// status is read once, because another title can change it between the check and the send.
+func (m *messenger) pushPresence(ctx context.Context, viewer *friendClient, name string, status map[string]string) {
+	if status != nil {
 		allowed, err := m.mayWatch(ctx, viewer, name)
 		if err != nil {
 			m.failed("watch", err)
@@ -310,7 +313,7 @@ func (m *messenger) pushPresence(ctx context.Context, viewer *friendClient, name
 			return
 		}
 	}
-	m.sendPresence(viewer, name)
+	sendPresence(viewer, name, status)
 }
 
 func (m *messenger) mayWatch(ctx context.Context, viewer *friendClient, name string) (bool, error) {
@@ -336,9 +339,9 @@ func offline(name string) map[string]string {
 	return map[string]string{"USER": name, "SHOW": "DISC", "TITL": messengerTitle}
 }
 
-func (m *messenger) sendPresence(viewer *friendClient, name string) {
+func sendPresence(viewer *friendClient, name string, status map[string]string) {
 	fields := offline(name)
-	maps.Copy(fields, m.status(name))
+	maps.Copy(fields, status)
 	viewer.conn.Send(aries.Reply("PGET", fields))
 }
 
@@ -347,7 +350,7 @@ func (m *messenger) watchBoth(a, b string) {
 		if viewer := m.online[pair[0]]; viewer != nil {
 			viewer.watchFriend(pair[1])
 			viewer.known[pair[1]] = true
-			m.sendPresence(viewer, pair[1])
+			sendPresence(viewer, pair[1], m.status(pair[1]))
 		}
 	}
 }
@@ -387,7 +390,7 @@ func (m *messenger) roster(ctx context.Context, user *friendClient, f, reply map
 		for _, friend := range friends {
 			if friend.State == storage.FriendAccepted {
 				user.watchFriend(friend.Name)
-				m.sendPresence(user, friend.Name)
+				sendPresence(user, friend.Name, m.status(friend.Name))
 			}
 		}
 		return
@@ -473,7 +476,7 @@ func (m *messenger) watchPlayer(ctx context.Context, user *friendClient, add boo
 		delete(user.known, other)
 	case len(user.watch) < 2*maxFriends:
 		user.watch[other], user.known[other] = watchDirect, true
-		m.sendPresence(user, other)
+		sendPresence(user, other, m.status(other))
 	}
 }
 
@@ -669,7 +672,7 @@ func (m *messenger) sendInvite(ctx context.Context, user *friendClient, f map[st
 	// The disc drops an invite from anyone outside its roster, so list the inviter without a flag first.
 	to.known[user.name], to.watch[user.name] = true, watchDirect
 	to.conn.Send(aries.Reply("ROST", map[string]string{"ID": "0", "USER": user.name, "GROUP": "", "ATTR": ""}))
-	m.sendPresence(to, user.name)
+	sendPresence(to, user.name, m.status(user.name))
 	time.AfterFunc(introduceDelay, func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()

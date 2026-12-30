@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -47,19 +48,41 @@ type PersonaUpdates struct {
 // MatchStatsStore also saves a match for all its players at once.
 type MatchStatsStore interface {
 	StatsStore
-	UpdateMatchStats(context.Context, string, []PersonaUpdates) error
+	UpdateMatchStats(ctx context.Context, title, match string, players []PersonaUpdates) error
 }
 
-const zeroStat = "0.0000"
+// ErrMatchSaved means that an earlier call already saved the match.
+var ErrMatchSaved = errors.New("match already saved")
+
+const (
+	zeroStat = "0.0000"
+	// lastMatchStat holds the key of the last match saved for a persona as its text.
+	lastMatchStat = "last_match"
+)
 
 func (p *Postgres) UpdateStats(ctx context.Context, title string, persona int64, updates []StatUpdate) error {
-	return p.UpdateMatchStats(ctx, title, []PersonaUpdates{{Persona: persona, Updates: updates}})
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		return updateStats(ctx, tx, title, persona, updates)
+	})
 }
 
-// UpdateMatchStats saves every player's changes, or none of them after an error.
-func (p *Postgres) UpdateMatchStats(ctx context.Context, title string, players []PersonaUpdates) error {
+// UpdateMatchStats saves every player's changes, or none of them after an error. An error can
+// also mean that only the answer was lost, so a retry with the same match key returns
+// ErrMatchSaved if the players' last saved match is this one.
+func (p *Postgres) UpdateMatchStats(ctx context.Context, title, match string, players []PersonaUpdates) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		for _, player := range players {
+			// This waits for an earlier save that is still being committed.
+			tag, err := tx.Exec(ctx, `INSERT INTO eanation.player_stats AS s (title,persona_id,stat_key,value,text)
+					VALUES ($1,$2,$3,0,$4)
+					ON CONFLICT (title,persona_id,stat_key) DO UPDATE SET text = EXCLUDED.text
+						WHERE s.text <> EXCLUDED.text`, title, player.Persona, lastMatchStat, match)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return ErrMatchSaved
+			}
 			if err := updateStats(ctx, tx, title, player.Persona, player.Updates); err != nil {
 				return err
 			}

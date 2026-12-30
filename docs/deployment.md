@@ -190,10 +190,12 @@ demangler. Under `auto` that second answer points at the relay on UDP 10901
 makes the direct attempt fail, and `off` returns the peers' probed endpoints
 instead. See the [Bustin' Out notes](games/tsbo/online-map.md#relay-assessment).
 
-NBA Street V3 cannot retry, so `auto` and `always` both send match and voice
-packets through UDP 21002, and `off` returns the peers' probed endpoints. A
-console whose own address is public skips this and connects directly. See the
-[NBA Street V3 notes](games/nbastreetv3/online-map.md#relay-assessment).
+NBA Street V3 cannot retry, so `auto` and `always` both relay the match and
+voice packets of every match that reaches ProtoMangle through UDP 21002, and
+`off` returns the peers' probed endpoints. A match skips ProtoMangle and
+connects directly when the server sees either console at the console's own
+address, as for a console on the server's LAN or one with a public address. No
+relay mode changes that. See the [NBA Street V3 notes](games/nbastreetv3/online-map.md#relay-assessment).
 
 ### TSFP relay
 

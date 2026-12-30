@@ -2,6 +2,8 @@ package nbastreetv3
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
 	"maps"
 	"strconv"
@@ -16,6 +18,7 @@ import (
 // record of who played outlives the lobby sockets and the game itself.
 type startedMatch struct {
 	id     int
+	key    string // Tells the store which match a retried save is for.
 	params string
 	names  [2]string
 	ids    [2]int64
@@ -80,7 +83,7 @@ func (l *lobby) rememberMatch(g *match) {
 	if len(g.members) != 2 {
 		return // The report names teams by player, so only one-on-one results are clear.
 	}
-	m := &startedMatch{id: g.id, params: g.params, when: g.when}
+	m := &startedMatch{id: g.id, key: rand.Text(), params: g.params, when: g.when}
 	for i, member := range g.members {
 		m.names[i], m.ids[i] = member.p.persona, member.p.personaID
 		l.started[member.p.personaID] = m
@@ -300,7 +303,16 @@ func (l *lobby) storeResult(ctx context.Context, m *startedMatch, r matchResult)
 		changes[i] = storage.PersonaUpdates{Persona: m.ids[i], Updates: updates}
 		totals[i] = updatedTotals(saved[i], updates)
 	}
-	if err := l.stats.UpdateMatchStats(ctx, gameKey, changes); err != nil {
+	err := l.stats.UpdateMatchStats(ctx, gameKey, m.key, changes)
+	if errors.Is(err, storage.ErrMatchSaved) {
+		// The first report's save worked, but its answer was lost.
+		for i, id := range m.ids {
+			if totals[i], err = l.numbers(ctx, id); err != nil {
+				break
+			}
+		}
+	}
+	if err != nil {
 		l.env.Log.Warn("could not save result", "error_type", fmt.Sprintf("%T", err))
 		return totals, false
 	}
