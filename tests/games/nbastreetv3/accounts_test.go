@@ -46,10 +46,11 @@ func TestAccountEditAndRecovery(t *testing.T) {
 	store, _ := pgtest.Open(t)
 	type email struct{ recipient, subject, body string }
 	messages := make(chan email, 4)
-	c := nascartest.Dial(t, serve(t, store, func(_ context.Context, recipient, subject, body string) error {
+	addr := serve(t, store, func(_ context.Context, recipient, subject, body string) error {
 		messages <- email{recipient, subject, body}
 		return nil
-	}))
+	})
+	c := nascartest.Dial(t, addr)
 	name := "Recovery" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	address := name + "@example.test"
 	pass := nascartest.EncodePassword(t, "pass")
@@ -79,10 +80,33 @@ func TestAccountEditAndRecovery(t *testing.T) {
 	recovery := nascartest.EncodePassword(t, secret)
 	c.Send("auth", map[string]string{"NAME": name, "PASS": recovery})
 	c.Expect("auth", nil)
+	// The disc keeps this Messenger key, so the next sign-in must give the same one.
+	persona := "P" + name[len(name)-9:]
+	c.Send("cper", map[string]string{"PERS": persona})
+	c.Expect("cper", nil)
+	messengerKey := func(c nascartest.Client, pass string) string {
+		c.Send("auth", map[string]string{"NAME": name, "PASS": pass})
+		c.Expect("auth", nil)
+		c.Send("pers", map[string]string{"PERS": persona})
+		return c.Expect("pers", nil).Fields()["LKEY"]
+	}
+	c.Send("pers", map[string]string{"PERS": persona})
+	key := c.Expect("pers", nil).Fields()["LKEY"]
+	c = nascartest.Dial(t, addr)
+	require.Equal(t, key, messengerKey(c, recovery), "the key after a recovery")
+	c.Conn.Close()
+
+	c = nascartest.Dial(t, addr)
 	c.Send("auth", map[string]string{"NAME": name, "PASS": edited})
 	c.Expect("authpass", nil)
+	c.Send("auth", map[string]string{"NAME": name, "PASS": recovery})
+	c.Expect("auth", nil)
 	c.Send("edit", map[string]string{"NAME": name, "PASS": secret, "CHNG": "pass"})
 	c.Expect("edit", nil)
+	c.Send("pers", map[string]string{"PERS": persona})
+	key = c.Expect("pers", nil).Fields()["LKEY"]
+	c = nascartest.Dial(t, addr)
+	require.Equal(t, key, messengerKey(c, pass), "the key after an edit")
 	c.Send("auth", map[string]string{"NAME": name, "PASS": recovery})
 	c.Expect("authpass", nil)
 	c.Send("lost", map[string]string{"MAIL": strings.ToLower(address)})

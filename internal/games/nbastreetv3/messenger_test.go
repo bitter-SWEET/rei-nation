@@ -293,11 +293,7 @@ func TestMessengerNeedsLobbyKey(t *testing.T) {
 	quiet(m, "AUTH", nil)
 	// A second sign-in replaces the first.
 	joinMessenger(t, friends, key)
-	for {
-		if _, err := m.read(); err != nil {
-			break
-		}
-	}
+	requireClosed(t, m, "the replaced Messenger socket stayed open")
 }
 
 // During a match the disc is silent on this socket and does not sign in again after it.
@@ -308,12 +304,8 @@ func TestMessengerKeepsSilentPlayer(t *testing.T) {
 	opts.AuthTimeout = 2 * time.Second
 	lobby, friends := startMessengerWith(t, opts)
 	player := openMessenger(t, lobby, friends, "host", "Hoster")
-	stranger := dial(t, friends)
-	for {
-		if _, err := stranger.read(); err != nil {
-			break // Closed at the sign-in limit, which has now passed for the player too.
-		}
-	}
+	// Closed at the sign-in limit, which has then passed for the player too.
+	requireClosed(t, dial(t, friends), "a stranger outlasted the sign-in limit")
 	time.Sleep(500 * time.Millisecond)
 	loadRosters(player)
 }
@@ -433,6 +425,28 @@ func TestGameInvites(t *testing.T) {
 	quiet(host, "GNOT", map[string]string{"TYPE": "D", "USER": "Visitor"})
 	host.send("GINV", ask)
 	quiet(host, "GINVuser", nil)
+}
+
+// An invite waits while the disc lists the inviter. A newer one must not be followed by the old.
+func TestReplacedInviteIsSentOnce(t *testing.T) {
+	t.Parallel()
+	lobby, addr := startMessenger(t)
+	host := openMessenger(t, lobby, addr, "host", "Hoster")
+	guest := openMessenger(t, lobby, addr, "guest", "Visitor")
+	for _, session := range []string{"3", "4"} {
+		host.send("GINV", map[string]string{"ID": "8", "USER": "Visitor", "SESS": session})
+		quiet(host, "GINV", nil)
+		if session == "3" {
+			host.send("GRVK", map[string]string{"ID": "7", "USER": "Visitor"})
+			quiet(host, "GRVK", nil)
+		}
+	}
+	quiet(guest, "ROST", map[string]string{"USER": "Hoster"})
+	quiet(guest, "PGET", map[string]string{"USER": "Hoster"})
+	quiet(guest, "GNOT", map[string]string{"TYPE": "R"})
+	quiet(guest, "GNOT", map[string]string{"TYPE": "I", "SESS": "4"})
+	time.Sleep(introduceDelay + 200*time.Millisecond)
+	settled(guest)
 }
 
 func TestBlockingFriendRequest(t *testing.T) {
@@ -564,6 +578,33 @@ func TestPresenceIsSentAsChecked(t *testing.T) {
 	m.pushPresence(context.Background(), m.online["Hoster"], "Visitor", nil)
 	m.mu.Unlock()
 	quiet(host, "PGET", map[string]string{"USER": "Visitor", "SHOW": "DISC", "TITL": messengerTitle})
+}
+
+// deadlineStore records whether a presence check could have waited forever.
+type deadlineStore struct {
+	messengerStore
+	bounded chan bool
+}
+
+func (s deadlineStore) CanContact(ctx context.Context, a, b string) (bool, error) {
+	_, ok := ctx.Deadline()
+	s.bounded <- ok
+	return s.messengerStore.CanContact(ctx, a, b)
+}
+
+func TestPresenceCheckFromAnotherTitleIsBounded(t *testing.T) {
+	t.Parallel()
+	hub := presence.New()
+	lobby, addr, l := startMessengerRuntime(t, messengerOptions, hub)
+	host := openMessenger(t, lobby, addr, "host", "Hoster")
+	m, bounded := l.friends, make(chan bool, 1)
+	m.mu.Lock()
+	m.store = deadlineStore{m.store, bounded}
+	m.online["Hoster"].watch["Visitor"] = watchDirect
+	m.mu.Unlock()
+	hub.Set("gera", "Visitor", map[string]string{"SHOW": "CHAT"})
+	quiet(host, "PGET", map[string]string{"USER": "Visitor"})
+	require.True(t, <-bounded, "the store call had no deadline")
 }
 
 func TestWatchedStrangerIsFollowedAcrossTitles(t *testing.T) {

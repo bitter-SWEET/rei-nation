@@ -173,11 +173,13 @@ func (l *lobby) reportMatch(ctx context.Context, p *player, f map[string]string)
 	switch {
 	case !ok:
 		l.ignoreReport(p, "invalid fields")
+	case !sameStart:
+		l.ignoreReport(p, "another match")
 	case m.report == summary:
 		l.ignoreReport(p, "already saved")
 	case m.report != "":
 		l.ignoreReport(p, "differs from the saved report")
-	case l.saveResult(ctx, m, result, sameStart):
+	case l.saveResult(ctx, m, result):
 		m.report = summary // After a failure the other player's report can still save the match.
 	}
 }
@@ -247,7 +249,7 @@ func reportNumber(s string) (int, bool) {
 
 // saveResult adds one match to both players. Without a winner it counts only as
 // played, and as a disconnect for whoever the report flags. It is called with resultMu.
-func (l *lobby) saveResult(ctx context.Context, m *startedMatch, r matchResult, sameStart bool) bool {
+func (l *lobby) saveResult(ctx context.Context, m *startedMatch, r matchResult) bool {
 	if l.stats == nil {
 		return false
 	}
@@ -261,7 +263,7 @@ func (l *lobby) saveResult(ctx context.Context, m *startedMatch, r matchResult, 
 	}
 	l.env.Log.Info("result saved", "mode", r.mode, "contest", r.contest, "finished", r.finished,
 		"forfeit", r.outcome(0) == forfeited || r.outcome(1) == forfeited,
-		"start_time_matches", sameStart, "score", fmt.Sprintf("%d-%d", r.players[0].score, r.players[1].score))
+		"score", fmt.Sprintf("%d-%d", r.players[0].score, r.players[1].score))
 	return true
 }
 

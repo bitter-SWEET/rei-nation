@@ -252,7 +252,7 @@ func (l *lobby) lookupUser(ctx context.Context, p *player, f map[string]string) 
 		return
 	}
 	l.mu.Unlock()
-	if finder, ok := l.env.Store.(personaFinder); ok && sharedPersona.MatchString(name) {
+	if finder, ok := l.env.Store.(personaFinder); ok && sharedPersona(name) {
 		persona, found, err := finder.PersonaByName(ctx, name)
 		if err != nil {
 			l.storeFailure(p.client, "user", err)

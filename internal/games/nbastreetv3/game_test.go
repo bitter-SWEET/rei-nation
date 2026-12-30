@@ -363,8 +363,16 @@ func TestAccountPersonaAndLobbyEntry(t *testing.T) {
 	d.expect("auth", nil)
 	d.send("pers", map[string]string{"PERS": "Big Man"})
 	d.expect("pers", map[string]string{"PERS": "Big Man"})
-	_, err := c.read()
-	require.Error(t, err, "the replaced lobby socket stayed open")
+	requireClosed(t, c, "the replaced lobby socket stayed open")
+}
+
+func TestSharedPersona(t *testing.T) {
+	for _, name := range []string{"Big Man", "A_B", "x", "-=[Ace]=-", strings.Repeat("a", 32)} {
+		require.True(t, sharedPersona(name), name)
+	}
+	for _, name := range []string{"", " ", " Ace", "Ace ", "a/b", "a@b", "a\nb", "\u00e9", strings.Repeat("a", 33)} {
+		require.False(t, sharedPersona(name), "%q", name)
+	}
 }
 
 func TestSeleBeforePersonaListsNothing(t *testing.T) {
@@ -527,7 +535,10 @@ func TestSilentSocketsEndWithTheListener(t *testing.T) {
 // requireClosed fails when a read only ran into its deadline, because the socket is still open.
 func requireClosed(t *testing.T, c testClient, message string) {
 	t.Helper()
-	_, err := c.read()
+	var err error
+	for end := time.Now().Add(5 * time.Second); err == nil && time.Now().Before(end); {
+		_, err = c.read() // Frames from before the close can still arrive.
+	}
 	require.Error(t, err, message)
 	require.NotErrorIs(t, err, os.ErrDeadlineExceeded, message)
 }
@@ -770,6 +781,11 @@ func TestCourtPassword(t *testing.T) {
 	best := map[string]string{"SIZE": "2", "OPTIMATCH": "1", "GAMETYPE": "0", "GAMEMODE": "0"}
 	require.Equal(t, "ugam", code(guest, "gqwk", best), "an outsider's Best Match")
 
+	// An outsider can't list a challenge in the court either.
+	guest.send("gcre", map[string]string{"NAME": "Intruder", "MINSIZE": "2", "MAXSIZE": "2", "ROOM": ident})
+	require.Equal(t, "0", until(guest, "gcre").Fields()["ROOM"], "the room of an outsider's challenge")
+	require.Equal(t, "", code(guest, "glea", map[string]string{"NAME": "Intruder"}), "glea")
+
 	// A challenge sent to a friend outside the court carries the game first.
 	host.send("mesg", map[string]string{"PRIV": "Visitor", "TEXT": "challenge", "ATTR": "N3"})
 	require.Equal(t, "Run It", until(guest, "+gam").Fields()["NAME"], "the challenged friend's game")
@@ -781,6 +797,33 @@ func TestCourtPassword(t *testing.T) {
 	// The disc sends no password when the creator comes back.
 	require.Equal(t, "", code(host, "move", map[string]string{"IDENT": "2"}), "move")
 	require.Equal(t, "", code(host, "move", map[string]string{"IDENT": ident}), "the creator's return")
+}
+
+// The game is refused before +ses, because the clients would leave the lobby and never connect.
+func TestGameNeedsPeerLinks(t *testing.T) {
+	addr, l := startLobbyRuntime(t)
+	host, guest := signIn(t, addr, "host", "Hoster"), signIn(t, addr, "guest", "Visitor")
+	host.send("gcre", map[string]string{"NAME": "Run It", "MINSIZE": "2", "MAXSIZE": "2"})
+	until(host, "gcre")
+	guest.send("gjoi", map[string]string{"NAME": "Run It"})
+	until(guest, "gjoi")
+	relay := &peerRelay{links: make(map[string]*peerLink), ends: make(map[netip.AddrPort]*peerLink)}
+	for i := range maxPeerLinks {
+		relay.links[strconv.Itoa(i)] = &peerLink{expires: time.Now().Add(peerIdle)}
+	}
+	l.mu.Lock()
+	l.peers = relay
+	l.mu.Unlock()
+	host.send("gsta", nil)
+	refused := until(host, "gsta")
+	require.Equal(t, "full", string(refused.Code[:]))
+	relay.mu.Lock()
+	clear(relay.links)
+	relay.mu.Unlock()
+	host.send("gsta", nil)
+	host.expect("+gam", nil)
+	host.expect("gsta", map[string]string{"IDENT": "1"})
+	until(guest, "+ses")
 }
 
 // Best Match asks for one kind of game. Play Now takes only NBA Challenges.

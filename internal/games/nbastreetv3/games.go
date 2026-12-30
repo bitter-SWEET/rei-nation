@@ -3,7 +3,6 @@ package nbastreetv3
 import (
 	"crypto/rand"
 	"encoding/binary"
-	"net/netip"
 	"slices"
 	"sort"
 	"strconv"
@@ -168,10 +167,10 @@ func (l *lobby) updateMembers(g *match, except *player) {
 }
 
 // gameRoom is the room a game is listed under. The challenge lists skip games
-// whose ROOM is 0 (0x2e1290).
-func gameRoom(p *player, requested string) string {
-	if id, err := strconv.Atoi(requested); err == nil && id > 0 {
-		return requested
+// whose ROOM is 0 (0x2e1290). Nobody can list a game in a court that would refuse them.
+func (l *lobby) gameRoom(p *player, requested string) string {
+	if r := l.rooms[atoiDefault(requested, 0)]; r != nil && r.admits(p, "") {
+		return strconv.Itoa(r.id)
 	}
 	if p.room != nil {
 		return strconv.Itoa(p.room.id)
@@ -195,7 +194,7 @@ func (l *lobby) createGame(p *player, f map[string]string) {
 		name: name, pass: nameValue(f["PASS"]), params: f["PARAMS"], partParams: f["PARTPARAMS0"],
 		custFlags: numberOr(f["CUSTFLAGS"], "0"), sysFlags: numberOr(f["SYSFLAGS"], "0"), priv: numberOr(f["PRIV"], "0"),
 		minSize: atoiDefault(f["MINSIZE"], 2), maxSize: atoiDefault(f["MAXSIZE"], 2),
-		room: gameRoom(p, f["ROOM"]),
+		room: l.gameRoom(p, f["ROOM"]),
 	}
 	if name == "" || !wireText(name, 35) || !wireText(g.pass, 32) || !wireText(g.params, maxParams) ||
 		!wireText(g.partParams, maxOpParams) || g.maxSize < 1 || g.maxSize > maxGameSize ||
@@ -459,16 +458,20 @@ func (l *lobby) startGame(p *player) {
 		p.client.Send(aries.Reply("gstasize", nil))
 		return
 	}
+	if l.peers != nil {
+		peers := make([]peer, len(g.members))
+		for i, m := range g.members {
+			peers[i] = peer{m.p.persona, m.p.client.Addr()}
+		}
+		if !l.peers.admit(peers...) {
+			p.client.Log().Warn("game not started", "gid", g.id, "reason", "no free peer links")
+			p.client.Send(aries.Reply("gstafull", nil))
+			return
+		}
+	}
 	g.started = true
 	g.when = time.Now().Unix()
 	l.rememberMatch(g)
-	if l.peers != nil {
-		for i, a := range g.members {
-			for _, b := range g.members[i+1:] {
-				l.peers.admit(a.p.persona, b.p.persona, [2]netip.Addr{a.p.client.Addr(), b.p.client.Addr()})
-			}
-		}
-	}
 	// The list update goes first: after +ses the clients tear the lobby down to load the match.
 	l.announceGame(g)
 	p.client.Send(aries.Reply("gsta", map[string]string{"IDENT": strconv.Itoa(g.id)}))

@@ -141,6 +141,11 @@ func (l *lobby) editAccount(ctx context.Context, p *player, f map[string]string)
 	case !changed:
 		p.client.Send(aries.Reply("editpass", nil))
 	default:
+		l.mu.Lock()
+		if p.account.ID == a.ID {
+			p.account.Hash = hash // messengerKey must give the same key at the next sign-in.
+		}
+		l.mu.Unlock()
 		p.client.Send(aries.Reply("edit", nil))
 	}
 }
@@ -213,7 +218,8 @@ func (l *lobby) recoverAccount(ctx context.Context, p *player, f map[string]stri
 	}
 }
 
-func (l *lobby) useRecoveryPassword(ctx context.Context, account storage.Account, password []byte) bool {
+// useRecoveryPassword makes a mailed password the account's own, also in account.
+func (l *lobby) useRecoveryPassword(ctx context.Context, account *storage.Account, password []byte) bool {
 	if l.accounts == nil {
 		return false
 	}
@@ -221,6 +227,10 @@ func (l *lobby) useRecoveryPassword(ctx context.Context, account storage.Account
 	if err != nil || hash == "" || bcrypt.CompareHashAndPassword([]byte(hash), password) != nil {
 		return false
 	}
-	used, err := l.accounts.UseRecovery(ctx, account, hash)
-	return err == nil && used
+	used, err := l.accounts.UseRecovery(ctx, *account, hash)
+	if err != nil || !used {
+		return false
+	}
+	account.Hash = hash
+	return true
 }

@@ -184,6 +184,20 @@ func TestLostSaveAnswerCountsOnce(t *testing.T) {
 	require.Equal(t, "0,1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4", l.online["hoster"].record, "the lobby's copy")
 }
 
+// A report from the pair's previous match must not decide the current one.
+func TestReportOfAnotherMatchIsIgnored(t *testing.T) {
+	t.Parallel()
+	host, guest, report := playMatch(t, startLobby(t))
+	old := maps.Clone(report)
+	old["WHEN"], old["SCORE0"], old["SCORE1"] = "2005.2.8 12:00:00", "15", "21"
+	host.send("rank", old)
+	until(host, "rank")
+	require.Equal(t, "0", profileSlots(t, host, "Hoster", "STAT")[1], "games after the old report")
+	guest.send("rank", report)
+	until(guest, "rank")
+	require.Equal(t, []string{"1", "6c", "1"}, profileSlots(t, guest, "Hoster", "STAT")[1:4])
+}
+
 func TestRepeatedStartKeepsTheSavedResult(t *testing.T) {
 	t.Parallel()
 	host, guest, report := startMatch(t, startLobby(t))

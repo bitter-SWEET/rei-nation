@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -68,7 +69,7 @@ func TestPeersBehindOneAddress(t *testing.T) {
 	server := socket.LocalAddr().(*net.UDPAddr).AddrPort()
 	local := netip.MustParseAddr("127.0.0.1")
 	require.Contains(t, askPeer(t, base, "#Hoster&Visitor", "3658"), "status=failure", "an unknown pair")
-	r.admit("Hoster", "Visitor", [2]netip.Addr{local, local})
+	require.True(t, r.admit(peer{"Hoster", local}, peer{"Visitor", local}))
 
 	for _, link := range []struct{ session, port string }{{"#Hoster&Visitor", "3658"}, {"%Hoster&Visitor", "6000"}} {
 		host, guest := udpSocket(t), udpSocket(t)
@@ -99,7 +100,7 @@ func TestPeersBehindOneAddress(t *testing.T) {
 func TestPeerRelayIgnoresStrangers(t *testing.T) {
 	r, _, base := startRelay(t)
 	far := netip.MustParseAddr("203.0.113.9")
-	r.admit("Hoster", "Visitor", [2]netip.Addr{far, far})
+	require.True(t, r.admit(peer{"Hoster", far}, peer{"Visitor", far}))
 	require.Contains(t, askPeer(t, base, "#Hoster&Visitor", "3658"), "status=failure", "a stranger")
 	r.mu.Lock()
 	tag := r.links["#hoster&visitor"].tag
@@ -109,7 +110,7 @@ func TestPeerRelayIgnoresStrangers(t *testing.T) {
 	require.Empty(t, r.ends, "a stranger was registered")
 	// A rematch starts from fresh links.
 	r.receive(netip.AddrPortFrom(far, 5000), []byte("tag="+tag))
-	r.admit("hoster", "visitor", [2]netip.Addr{far, far})
+	require.True(t, r.admit(peer{"hoster", far}, peer{"visitor", far}))
 	require.Empty(t, r.ends, "the old link survived a rematch")
 	require.Len(t, r.links, 2)
 	require.NotEqual(t, tag, r.links["#hoster&visitor"].tag)
@@ -119,7 +120,7 @@ func TestPeerRelayIgnoresStrangers(t *testing.T) {
 func TestActiveRelayEndpointIsKept(t *testing.T) {
 	r, _, _ := startRelay(t)
 	home, far := netip.MustParseAddr("203.0.113.9"), netip.MustParseAddr("198.51.100.4")
-	r.admit("Hoster", "Visitor", [2]netip.Addr{home, far})
+	require.True(t, r.admit(peer{"Hoster", home}, peer{"Visitor", far}))
 	link := r.links["#hoster&visitor"]
 	probe := []byte("tag=" + link.tag)
 	player, other := netip.AddrPortFrom(home, 5000), netip.AddrPortFrom(home, 6000)
@@ -132,6 +133,47 @@ func TestActiveRelayEndpointIsKept(t *testing.T) {
 	r.receive(other, probe)
 	require.Equal(t, other, link.end[0], "a silent endpoint can be replaced")
 	require.NotContains(t, r.ends, player)
+}
+
+// A console keeps its endpoint from one match to the next, so the older match must give it up.
+func TestNewerMatchTakesTheEndpoint(t *testing.T) {
+	r, _, _ := startRelay(t)
+	a, b, c := netip.MustParseAddr("203.0.113.9"), netip.MustParseAddr("198.51.100.4"), netip.MustParseAddr("192.0.2.7")
+	endA, endB, endC := netip.AddrPortFrom(a, 5000), netip.AddrPortFrom(b, 5000), netip.AddrPortFrom(c, 5000)
+	sent := make(map[netip.AddrPort]string)
+	r.send = func(data []byte, to netip.AddrPort) { sent[to] = string(data) }
+	probe := func(pair string) []byte { return []byte("tag=" + r.links[pair].tag) }
+
+	require.True(t, r.admit(peer{"Hoster", a}, peer{"Visitor", b}))
+	r.receive(endA, probe("#hoster&visitor"))
+	r.receive(endB, probe("#hoster&visitor"))
+	r.receive(endB, []byte("old game"))
+	require.Equal(t, "old game", sent[endA])
+
+	require.True(t, r.admit(peer{"Hoster", a}, peer{"Third", c}))
+	r.receive(endA, probe("#hoster&third"))
+	r.receive(endC, probe("#hoster&third"))
+	clear(sent)
+	r.receive(endA, probe("#hoster&visitor")) // A late probe of the first match.
+	r.receive(endB, []byte("old game"))
+	require.Empty(t, sent, "the first match still reached the player")
+	r.receive(endA, []byte("new game"))
+	require.Equal(t, map[netip.AddrPort]string{endC: "new game"}, sent)
+}
+
+func TestFullRelayTakesNoPartOfAGame(t *testing.T) {
+	r, _, _ := startRelay(t)
+	ip := netip.MustParseAddr("203.0.113.9")
+	for i := range maxPeerLinks/2 - 2 {
+		require.True(t, r.admit(peer{"Hoster" + strconv.Itoa(i), ip}, peer{"Visitor", ip}))
+	}
+	three := []peer{{"One", ip}, {"Two", ip}, {"Three", ip}}
+	require.False(t, r.admit(three...))
+	require.Len(t, r.links, maxPeerLinks-4)
+	require.True(t, r.admit(three[:2]...))
+	require.True(t, r.admit(three[1:]...))
+	require.True(t, r.admit(three[:2]...), "a rematch needs no more room")
+	require.False(t, r.admit(three[0], three[2]))
 }
 
 func TestSettingsNameThePeerService(t *testing.T) {

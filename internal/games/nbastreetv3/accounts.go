@@ -21,10 +21,15 @@ import (
 var (
 	accountName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,32}$`)
 	personaName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9 ]{2,11}$`)
-	// sharedPersona also admits names that other titles created.
-	sharedPersona = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 ]{1,15}$`)
-	locale        = regexp.MustCompile(`^[A-Za-z]{2,8}$`)
+	locale      = regexp.MustCompile(`^[A-Za-z]{2,8}$`)
 )
+
+// sharedPersona admits every name that some title can create, such as A_B from TSFP.
+func sharedPersona(name string) bool {
+	return name != "" && len(name) <= 32 && name == strings.TrimSpace(name) && !strings.ContainsFunc(name, func(r rune) bool {
+		return r < ' ' || r > '~' || r == '@' || r == '/'
+	})
+}
 
 func nameValue(s string) string {
 	return strings.TrimSpace(strings.Trim(s, "\""))
@@ -96,7 +101,7 @@ func (l *lobby) authenticate(ctx context.Context, p *player, f map[string]string
 		p.client.Send(aries.Reply("authimst", nil))
 		return
 	}
-	if !password.Verify(a.Hash, string(pw)) && !l.useRecoveryPassword(ctx, a, pw) {
+	if !password.Verify(a.Hash, string(pw)) && !l.useRecoveryPassword(ctx, &a, pw) {
 		p.client.Log().Info("sign-in refused", "reply", "authpass", "reason", "wrong password")
 		p.client.Send(aries.Reply("authpass", nil))
 		return
@@ -157,7 +162,7 @@ func (l *lobby) deletePersona(ctx context.Context, p *player, field string) {
 		return
 	}
 	name := nameValue(field)
-	if !sharedPersona.MatchString(name) {
+	if !sharedPersona(name) {
 		p.client.Send(aries.Reply("dperiper", nil))
 		return
 	}

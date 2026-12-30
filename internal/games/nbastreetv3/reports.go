@@ -28,7 +28,7 @@ func (l *lobby) feedback(ctx context.Context, p *player, f map[string]string) {
 	defer p.client.Send(aries.Reply("rept", nil))
 	target, kind := nameValue(f["PERS"]), nameValue(f["TYPE"])
 	complaint, known := complaints[kind]
-	if !known || !sharedPersona.MatchString(target) {
+	if !known || !sharedPersona(target) {
 		return
 	}
 	p.client.Log().Info("player feedback", "persona", target, "type", kind)

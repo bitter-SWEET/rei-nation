@@ -35,9 +35,16 @@ type peerRelay struct {
 	send     func(data []byte, to netip.AddrPort)
 	direct   *demangler.Service // Set when REI_NATION_RELAY=off.
 
-	mu    sync.Mutex
-	links map[string]*peerLink
-	ends  map[netip.AddrPort]*peerLink
+	mu       sync.Mutex
+	links    map[string]*peerLink
+	ends     map[netip.AddrPort]*peerLink
+	admitted uint64 // Counts the calls of admit.
+}
+
+// peer is a player of a starting game.
+type peer struct {
+	persona string
+	ip      netip.Addr
 }
 
 type peerLink struct {
@@ -48,6 +55,7 @@ type peerLink struct {
 	seen    [2]time.Time
 	expires time.Time
 	flowing bool
+	order   uint64 // A newer admission takes an endpoint from an older one, never the reverse.
 }
 
 func newPeerRelay(publicIP netip.Addr, socket *net.UDPConn, mode string, log *slog.Logger) *peerRelay {
@@ -63,36 +71,61 @@ func newPeerRelay(publicIP netip.Addr, socket *net.UDPConn, mode string, log *sl
 	return r
 }
 
-// admit opens the match and voice links of two players. The client names them
-// "#first&second" and "%first&second" in game order (0x2ec320, 0x2ec6c0, 0x2ec710).
-func (r *peerRelay) admit(first, second string, ip [2]netip.Addr) {
-	now := time.Now()
-	pair := strings.ToLower(first + "&" + second)
+// admit opens the match and voice links of every pair of players, or none if there is no
+// room. The client names them "#first&second" and "%first&second" in game order (0x2ec320, 0x2ec710).
+func (r *peerRelay) admit(players ...peer) bool {
+	expires := time.Now().Add(peerIdle)
+	links := make(map[string]*peerLink)
+	for i, a := range players {
+		for _, b := range players[i+1:] {
+			pair := strings.ToLower(a.persona + "&" + b.persona)
+			for prefix, kind := range map[string]string{"#": "match", "%": "voice"} {
+				links[prefix+pair] = &peerLink{kind: kind, ip: [2]netip.Addr{a.ip, b.ip}, expires: expires}
+			}
+		}
+	}
 	if r.direct != nil {
-		r.direct.Admit("#"+pair, ip[0], ip[1], now.Add(peerIdle))
-		r.direct.Admit("%"+pair, ip[0], ip[1], now.Add(peerIdle))
-		return
+		return r.admitDirect(links)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	total := len(links)
 	for key, link := range r.links {
-		if now.After(link.expires) {
+		if time.Now().After(link.expires) {
 			r.drop(key, link)
+		} else if links[key] == nil {
+			total++
 		}
 	}
-	for prefix, kind := range map[string]string{"#": "match", "%": "voice"} {
-		key := prefix + pair
+	if total > maxPeerLinks {
+		return false
+	}
+	r.admitted++
+	for key, link := range links {
 		if old := r.links[key]; old != nil {
 			r.drop(key, old)
 		}
-		if len(r.links) >= maxPeerLinks {
-			r.log.Warn("peer links are full")
-			return
-		}
 		var token [12]byte
 		rand.Read(token[:])
-		r.links[key] = &peerLink{kind: kind, tag: hex.EncodeToString(token[:]), ip: ip, expires: now.Add(peerIdle)}
+		link.tag, link.order = hex.EncodeToString(token[:]), r.admitted
+		r.links[key] = link
 	}
+	return true
+}
+
+func (r *peerRelay) admitDirect(links map[string]*peerLink) bool {
+	var releases []func()
+	for key, link := range links {
+		release, ok := r.direct.Admit(key, link.ip[0], link.ip[1], link.expires)
+		releases = append(releases, release)
+		if !ok {
+			for _, release := range releases {
+				release()
+			}
+			return false
+		}
+	}
+	return true
 }
 
 func (r *peerRelay) drop(key string, link *peerLink) {
@@ -201,6 +234,10 @@ func (r *peerRelay) receive(from netip.AddrPort, data []byte) {
 }
 
 func (r *peerRelay) register(link *peerLink, from netip.AddrPort, now time.Time) {
+	owner := r.ends[from]
+	if owner != nil && owner.order > link.order {
+		return // A late probe of an earlier match.
+	}
 	side := -1
 	for i := range link.end {
 		if link.end[i] == from {
@@ -224,6 +261,13 @@ func (r *peerRelay) register(link *peerLink, from netip.AddrPort, now time.Time)
 		}
 		link.end[side] = from
 		r.log.Info("peer probe received", "link", link.kind, "side", side)
+	}
+	if owner != nil && owner.order < link.order {
+		for i := range owner.end {
+			if owner.end[i] == from {
+				owner.end[i] = netip.AddrPort{}
+			}
+		}
 	}
 	link.seen[side] = now
 	link.expires = now.Add(peerIdle)

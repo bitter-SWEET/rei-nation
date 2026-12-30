@@ -317,9 +317,12 @@ Everyone else asks ProtoMangle on TCP 21002, where the adapter answers:
 
 `auto` relays every match that reaches ProtoMangle, because two PCSX2 copies in Sockets
 mode share one address and both report `192.0.2.100`, and because a failed direct attempt
-ends the match. A link belongs to the two addresses signed in at `gsta` and to a random probe
+ends the match. When no links are free, the adapter answers `gsta` with `gstafull` and the game
+stays in the lobby. What the disc shows for that is not known. A link belongs to the two addresses signed in at `gsta` and to a random probe
 tag, and ends after 5 minutes without packets. Another endpoint at the same address can take
-a player's place only after 30 seconds without packets from that player.
+a player's place only after 30 seconds without packets from that player. When a player starts
+another match from the same endpoint, the newer match takes it and late probes of the older one are
+ignored.
 
 Relayed play between two PCSX2 copies on one PC is verified. Direct play, two separate
 networks and physical consoles are not. A console with a public address of its own takes the
@@ -403,7 +406,8 @@ one for `ctms` (`0x2e6c90`), reads only the reply status.
 | `SKU`, `REPT` | Product and reporting persona. |
 
 Both clients report the same match. `results.go` keeps the two players of each
-started game, saves the first valid report and ignores the second. Both are answered after the save, so the
+started game, saves the first valid report and ignores the second. The report must have that game's
+`WHEN`, which it did in all 25 results saved in PCSX2. Both are answered after the save, so the
 stats and Customization screens have the new totals. The record is in
 memory, so a report that arrives after a server restart is not counted. Each match also has a
 random key that is saved with both players' totals. If the save works but its answer is lost, the

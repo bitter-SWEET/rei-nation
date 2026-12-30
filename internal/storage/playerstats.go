@@ -66,9 +66,8 @@ func (p *Postgres) UpdateStats(ctx context.Context, title string, persona int64,
 	})
 }
 
-// UpdateMatchStats saves every player's changes, or none of them after an error. An error can
-// also mean that only the answer was lost, so a retry with the same match key returns
-// ErrMatchSaved if the players' last saved match is this one.
+// UpdateMatchStats saves every player's changes, or none of them after an error. If only the
+// answer of an earlier save was lost, a retry with its match key returns ErrMatchSaved.
 func (p *Postgres) UpdateMatchStats(ctx context.Context, title, match string, players []PersonaUpdates) error {
 	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		for _, player := range players {
