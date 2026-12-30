@@ -270,7 +270,7 @@ func TestStartupMatchesRetailOrder(t *testing.T) {
 
 	// LobbyApi caches the new7 body as its config record (0x4d6d98).
 	c.send("news", map[string]string{"NAME": "7"})
-	conf := c.expect("newsnew7", map[string]string{"TSTT": "30", "KEYPT": "20"})
+	conf := c.expect("newsnew7", map[string]string{"TSTT": "30", "KEYPT": "20", "MAX_PAUSE": "3", "STARTING_REP": "100"})
 	if strings.Contains(conf.Body, "BUDDY_SERVER") {
 		t.Fatal("advertised Messenger without a Messenger service")
 	}

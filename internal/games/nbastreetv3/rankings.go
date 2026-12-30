@@ -35,8 +35,9 @@ type boardCategory struct {
 // boardCategories are this adapter's own, because retail's lists are unknown. The menu
 // opens the first category and switches only between its indexes and variations.
 var boardCategories = func() []boardCategory {
-	indexes := []boardIndex{{"World Challenge", []boardColumn{{"Wins", "wwin"}},
-		[]boardColumn{{"Wins", "wwin"}, {"Losses", "wloss"}, {"Quits", "wdisc"}}}}
+	// Rep comes first because the disc says that it raises a player's standing here.
+	indexes := []boardIndex{{"World Challenge", []boardColumn{{"Rep", repKey}, {"Wins", "wwin"}},
+		[]boardColumn{{"Rep", repKey}, {"Wins", "wwin"}, {"Losses", "wloss"}}}}
 	for _, s := range []struct{ name, key string }{
 		{"Trick Points", "tricks"}, {"Dunks", "dunks"}, {"Blocks", "blocks"},
 		{"Steals", "steals"}, {"Rebounds", "boards"}, {"Gamebreakers", "gamebreakers"},
@@ -199,12 +200,12 @@ func (l *lobby) rankPlayers(ctx context.Context, self string, names []string, bo
 	return rows, nil
 }
 
-// worldRank is the place in World Challenge wins, or 0 without one. The user reply has it as RANK (0x4e46d0).
+// worldRank is the place by World Challenge Rep, or 0 without one. The user reply has it as RANK (0x4e46d0).
 func (l *lobby) worldRank(ctx context.Context, persona int64) string {
 	if l.stats == nil {
 		return "0"
 	}
-	_, values, err := l.stats.PersonaStats(ctx, gameKey, persona, []string{"wwin"})
+	_, values, err := l.stats.PersonaStats(ctx, gameKey, persona, []string{repKey})
 	if err != nil || len(values) == 0 {
 		return "0"
 	}

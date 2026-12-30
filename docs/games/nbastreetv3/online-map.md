@@ -190,6 +190,7 @@ code at `0x341340`. Missing keys fall back to those defaults.
 | `NEWS_URL` | `http://easo.ea.com/easo/cso05/html/fifa05/news/en.txt` | Online news over HTTP. |
 | `FAQ_URL`, `TOS_URL`, `PRIVACY_URL`, `FNC_URL`, `ROSTER_URL`, `ROSTER_VER` | mixed | Web content and roster updates over HTTP. |
 | `TSTT`, `MNGT`, `CONNT`, `LFREQ`, `RFREQ`, `KEYPT`, `CHATN`, `XBOX_DELAY` | 30, 30, 30, 30, 30, 20, 40, 1000 | Timeouts and frequencies. |
+| `MAX_PAUSE` | 0 | Pauses per player and match (`0x2eb4e8`), see [Pausing](#pausing). The adapter sends 3. |
 | `STARTING_REP` | 0 | Rep of a new baller (`0x2e64dc`). The adapter sends 100. |
 | `NBA_DRONE_THRESHOLD_REP`, `ALL_NBA_DRONE_THRESHOLD_REP`, `LEGEND_DRONE_THRESHOLD_REP` | 1000, 1500, 2000 | Rep of the host at which the computer teammates get better (`0x2e8030`). |
 | `MEDIUM_DIFFICULTY_THRESHOLD_REP`, `HARD_DIFFICULTY_THRESHOLD_REP` | 500, 800 | Rep of the host at which the difficulty rises (`0x2e8078`). |
@@ -388,13 +389,28 @@ slots, so a contest counts in the record of its `GAMEMODE`.
 Quitting is different. The disc warns that it "will result as a loss and may have an effect
 on your reputation", so the player who quits gets a loss and a forfeit, and the other a win.
 
+### Pausing
+
+The Quit row is in the pause menu, and nothing else on the disc makes a console report a quit.
+An online pause has two conditions (`0x2eb670`):
+
+- The player has pauses left. The limit is `MAX_PAUSE` in the config document, read at the start
+  of each match. Without the key it is 0 and Start only shows "You have no pauses left", so the
+  adapter sends 3. What retail sent is unknown.
+- The player has the ball. If not, the game shows "You must have the ball to pause".
+
+A pause ends by itself after 30 seconds (`0x2eb878`).
+
 ### Rep and Street Points
 
-The disc only stores and shows these online. The server adds them up, and how retail did
-that is unknown, so the rules below are ours. They apply to World Challenge, including its
-dunk contests, because that is the mode played with the player's own baller.
+The disc only stores and shows these online, and the server adds them up. Its loading tips
+describe retail's rules: "World Challenge games affect your Reputation", "In World Challenge you
+earn Reputation to increase your standings on the Leaderboards" and "World Challenge games earn
+you Points whether you win or lose, but wins are worth more". So only World Challenge counts,
+including its dunk contests, and a loss pays less than a win. How much retail gave is unknown,
+so the amounts below are ours.
 
-| Rule | Ours | Based on |
+| Rule | Our amount | Based on |
 | --- | --- | --- |
 | Rep of a new baller | 100 | Ours alone. With the disc's default of 0, a win against another new baller would gain nothing. |
 | Rep for a win | 8 × opponent's Rep ÷ own Rep | The disc's offline rule (`0x2be3e0`), rounded up, at most 100. Two equal players: +8. |
@@ -441,7 +457,7 @@ and never logs or saves `TEXT`.
 ## Rankings
 
 `EASO_LEADERBOARD` draws whatever the server lists. The online main menu opens it on
-World Challenge wins, with the player's own row in blue below the list.
+World Challenge, with the player's own row in blue below the list.
 
 `cate` sends `VIEW`, which was `PS2.en`. The reply (`0x4defc8`) has the totals
 `CC` (categories), `IC` (indexes) and `VC` (variations), and one comma list `R`: a category name and its
@@ -470,8 +486,8 @@ Rows appear in the order the server sends them. The disc sorts only when the pla
 (`0x3124d8`), by value if every cell in the column is a number.
 
 The lists are the adapter's own choice, because retail's are unknown: World Challenge by
-wins, and trick points, dunks, blocks, steals, rebounds and gamebreakers by total and
-by best game. Retail ranked players by points for World Challenge games, wins being worth more.
+Rep and by wins, and trick points, dunks, blocks, steals, rebounds and gamebreakers by total
+and by best game. Rep comes first because the disc says that it raises a player's standing.
 A player appears after one saved match.
 
 ## Unused online code

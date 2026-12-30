@@ -39,7 +39,7 @@ const (
 	attributes    = 10
 )
 
-// Rep and Street Points are our own rules, explained in online-map.md under "Rep and Street Points".
+// These amounts are our own. online-map.md gives their basis under "Pausing" and "Rep and Street Points".
 const (
 	repKey, balanceKey = "rep", "balance"
 	startingRep        = 100 // Above 0, because a win against 0 Rep gains nothing.
@@ -47,6 +47,7 @@ const (
 	maxRepChange       = 100
 	winPoints          = 500
 	lossPoints         = 100
+	maxPauses          = 3
 )
 
 // recordKeys are the win, loss and disconnect stats of each GAMEMODE.

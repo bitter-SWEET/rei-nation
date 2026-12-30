@@ -289,6 +289,8 @@ func (l *lobby) configSettings() map[string]string {
 		"TSTT": "30", "MNGT": "30", "CONNT": "30", "LFREQ": "30", "RFREQ": "30",
 		"KEYPT": "20", "CHATN": "40",
 		"STARTING_REP": strconv.Itoa(startingRep), // A new baller's Rep on the client (0x2e64dc).
+		// Pauses per player and match (0x2eb4e8). Without it the pause menu, and so Quit, never opens.
+		"MAX_PAUSE": strconv.Itoa(maxPauses),
 	}
 	if l.env.AuxTCP[webPort] != nil {
 		settings["TOS_URL"] = l.webURL("/tos.txt")

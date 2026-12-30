@@ -169,7 +169,13 @@ func (l *lobby) savePurchase(ctx context.Context, persona int64, key, lines stri
 	f := aries.Frame{Body: lines}.Fields()
 	if key == ballerKey && f["BNEW"] == "1" {
 		// "You will lose all Reputation, Points and Clothing", as the disc warns.
-		updates = append(updates, setNumber(repKey, startingRep), setNumber(balanceKey, 0))
+		// Without a change nothing is written, so a player without a match stays off the lists.
+		if saved[repKey] != startingRep {
+			updates = append(updates, setNumber(repKey, startingRep))
+		}
+		if saved[balanceKey] != 0 {
+			updates = append(updates, setNumber(balanceKey, 0))
+		}
 	} else if cost := atoiDefault(f["COST"], 0); cost > 0 {
 		updates = append(updates, setNumber(balanceKey, max(saved[balanceKey]-cost, 0)))
 	}

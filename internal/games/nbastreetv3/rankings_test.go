@@ -88,11 +88,11 @@ func TestRankingsShowSavedMatches(t *testing.T) {
 	profileSlots(t, host, "Hoster", "STAT")
 
 	header, rows := rankingRows(t, guest, map[string]string{"START": "0"})
-	if header["CC"] != "5" || header["COLNAME0"] != "Rank" || header["COLNAME1"] != "Name" || header["COLNAME2"] != "Wins" || header["COLNAME5"] != "" {
+	if header["CC"] != "5" || header["COLNAME0"] != "Rank" || header["COLNAME1"] != "Name" || header["COLNAME2"] != "Rep" || header["COLNAME5"] != "" {
 		t.Errorf("header = %v", header)
 	}
-	if len(rows) != 2 || rows[0]["S"] != "1,Hoster,1,0,0" || rows[0]["N"] != "Hoster" || rows[0]["R"] != "1" ||
-		rows[0]["P"] != "1" || rows[0]["O"] != "1" || rows[1]["S"] != "2,Visitor,0,1,0" {
+	if len(rows) != 2 || rows[0]["S"] != "1,Hoster,108,1,0" || rows[0]["N"] != "Hoster" || rows[0]["R"] != "1" ||
+		rows[0]["P"] != "108" || rows[0]["O"] != "1" || rows[1]["S"] != "2,Visitor,96,0,1" {
 		t.Errorf("rows = %v", rows)
 	}
 	// Dunks by best game.
@@ -118,7 +118,7 @@ func TestRankingRefusesWhatItDoesNotList(t *testing.T) {
 	t.Parallel()
 	c := signIn(t, startLobby(t), "host", "Hoster")
 	for _, bad := range []map[string]string{
-		{"CI": "1"}, {"CI": "-1"}, {"II": "7"}, {"VI": "1"}, {"VI": "x"}, {"CHAN": "5"}, {"CHAN": "10"}, {"SEQN": ""},
+		{"CI": "1"}, {"CI": "-1"}, {"II": "7"}, {"VI": "2"}, {"VI": "x"}, {"CHAN": "5"}, {"CHAN": "10"}, {"SEQN": ""},
 	} {
 		f := map[string]string{"CHAN": "6", "CI": "0", "II": "0", "VI": "0", "SEQN": "1", "START": "0"}
 		for k, v := range bad {
