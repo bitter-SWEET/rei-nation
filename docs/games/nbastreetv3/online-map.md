@@ -25,6 +25,7 @@ tested on the same adapter before it moved there.
 | World Challenge, NBA Challenge, Exhibition | ✅ two PCSX2: full games, result saved once, both players back in the lobby |
 | Dunk contest | ✅ two PCSX2: World Challenge contests on courts 29 and 49, an Exhibition contest on court 41 |
 | Records, stats screens, leaderboards | ✅ two PCSX2 |
+| Pausing a match | ✅ two PCSX2, with the ball and after Resume from either player |
 | Forfeits, Rep and Street Points | 🧪 automated tests. The amounts are our own, see [Rep and Street Points](#rep-and-street-points) |
 | Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. 🧪 Voice chat invites |
 | Court passwords, Player Feedback | ✅ two PCSX2 |
@@ -363,7 +364,8 @@ one for `ctms` (`0x2e6c90`), reads only the reply status.
 | `SKU`, `REPT` | Product and reporting persona. |
 
 Both clients report the same match. `results.go` keeps the two players of each
-started game, saves the first valid report and ignores the second. The record is in
+started game, saves the first valid report and ignores the second. Both are answered after the save, so the
+stats and Customization screens have the new totals. The record is in
 memory, so a report that arrives after a server restart is not counted.
 
 The totals go back as `l*` text, comma-separated hex numbers (`0x4e3a58`). Each screen
@@ -408,7 +410,9 @@ An online pause has two conditions (`0x2eb670`):
   adapter sends 3. What retail sent is unknown.
 - The player has the ball. If not, the game shows "You must have the ball to pause".
 
-A pause ends by itself after 30 seconds (`0x2eb878`).
+A pause has no time limit of its own. The pause menu opens on both consoles. In PCSX2 the pauser's
+Resume continued at once. When the opponent chose Resume Game, both consoles counted down 30
+seconds first (`0x2eb8f8`, `0x2eb548`).
 
 ### Rep and Street Points
 

@@ -71,8 +71,6 @@ func TestMatchReportCountsOnce(t *testing.T) {
 	report["REPT"] = "Visitor"
 	guest.send("rank", report)
 	until(guest, "rank")
-	// Reading a profile on the reporting socket waits for its report to be handled.
-	profileSlots(t, host, "Hoster", "STAT")
 	stat := strings.Join(profileSlots(t, guest, "Hoster", "STAT"), ",")
 	if stat != "0,1,6c,1,0,0,0,0,0,0,0,0,0,0,0,1f4" {
 		t.Errorf("winner STAT = %s", stat)
@@ -119,6 +117,24 @@ func TestRecordReachesPlayerScreens(t *testing.T) {
 	}
 	if s := loser["STAT"]; s != lostRecord {
 		t.Errorf("record after signing in again = %s", s)
+	}
+}
+
+// Both players see the new totals as soon as their report is answered, however slow the save is.
+func TestReportIsAnsweredAfterTheSave(t *testing.T) {
+	t.Parallel()
+	addr, l := startLobbyRuntime(t)
+	host, guest, report := playMatch(t, addr)
+	l.env.Store.(*testStore).slow.Store(int64(200 * time.Millisecond))
+	host.send("rank", report)
+	guest.send("rank", report)
+	for _, c := range []testClient{host, guest} {
+		until(c, "rank")
+		for _, persona := range []string{"Hoster", "Visitor"} {
+			if games := profileSlots(t, c, persona, "STAT")[1]; games != "1" {
+				t.Errorf("%s has %s games after the reply", persona, games)
+			}
+		}
 	}
 }
 

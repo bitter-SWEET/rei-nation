@@ -144,10 +144,13 @@ func repAfter(own, other int, o outcome) int {
 	return own
 }
 
-// reportMatch answers rank. The client ignores the reply (0x33f078).
+// reportMatch answers rank. The client ignores the reply (0x33f078), but it comes after the
+// save, so whatever either player opens next has the new totals.
 func (l *lobby) reportMatch(ctx context.Context, p *player, f map[string]string) {
-	p.client.Send(aries.Reply("rank", nil))
+	defer p.client.Send(aries.Reply("rank", nil))
 	l.logReport(p, f)
+	l.resultMu.Lock() // Makes the second report wait until the first is saved.
+	defer l.resultMu.Unlock()
 	l.mu.Lock()
 	var m *startedMatch
 	if l.isOnline(p) {
@@ -244,7 +247,7 @@ func reportNumber(s string) (int, bool) {
 }
 
 // saveResult adds one match to both players. Without a winner it counts only as
-// played, and as a disconnect for whoever the report flags.
+// played, and as a disconnect for whoever the report flags. It is called with resultMu.
 func (l *lobby) saveResult(ctx context.Context, m *startedMatch, r matchResult, sameStart bool) {
 	if l.stats == nil {
 		return
@@ -253,7 +256,7 @@ func (l *lobby) saveResult(ctx context.Context, m *startedMatch, r matchResult, 
 		return
 	}
 	for i, id := range m.ids {
-		l.refreshRecord(ctx, m.names[i], id)
+		l.sendRecord(ctx, m.names[i], id)
 	}
 	l.env.Log.Info("result saved", "mode", r.mode, "contest", r.contest, "finished", r.finished,
 		"forfeit", r.outcome(0) == forfeited || r.outcome(1) == forfeited,
@@ -261,8 +264,6 @@ func (l *lobby) saveResult(ctx context.Context, m *startedMatch, r matchResult, 
 }
 
 func (l *lobby) storeResult(ctx context.Context, m *startedMatch, r matchResult) bool {
-	l.resultMu.Lock()
-	defer l.resultMu.Unlock()
 	var saved [2]map[string]int // Both from before the match, because each Rep change needs the other's.
 	for i, id := range m.ids {
 		var err error
@@ -314,10 +315,15 @@ func points(o outcome) int {
 	return 0
 }
 
-// refreshRecord sends the new totals to everyone in a court with the player.
 func (l *lobby) refreshRecord(ctx context.Context, name string, id int64) {
-	l.resultMu.Lock() // Keeps an older read from replacing a newer one.
+	l.resultMu.Lock()
 	defer l.resultMu.Unlock()
+	l.sendRecord(ctx, name, id)
+}
+
+// sendRecord sends the new totals to everyone in a court with the player. It is called with
+// resultMu, so an older read can't replace a newer one.
+func (l *lobby) sendRecord(ctx context.Context, name string, id int64) {
 	saved, err := l.numbers(ctx, id)
 	if err != nil {
 		l.env.Log.Warn("could not load record", "error_type", fmt.Sprintf("%T", err))

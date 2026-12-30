@@ -84,8 +84,6 @@ func TestRankingsShowSavedMatches(t *testing.T) {
 	}
 	host.send("rank", report)
 	until(host, "rank")
-	// Reading a profile on the reporting socket waits for its report to be handled.
-	profileSlots(t, host, "Hoster", "STAT")
 
 	header, rows := rankingRows(t, guest, map[string]string{"START": "0"})
 	if header["CC"] != "5" || header["COLNAME0"] != "Rank" || header["COLNAME1"] != "Name" || header["COLNAME2"] != "Rep" || header["COLNAME5"] != "" {

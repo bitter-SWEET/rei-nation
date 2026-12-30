@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +32,7 @@ type testStore struct {
 	texts    map[string]string
 	numbers  map[string]int
 	social   testSocial
+	slow     atomic.Int64 // Nanoseconds each UpdateStats takes.
 }
 
 type testPersona struct {
@@ -86,6 +88,7 @@ func (s *testStore) Personas(_ context.Context, account int64) ([]storage.Person
 }
 
 func (s *testStore) UpdateStats(_ context.Context, title string, persona int64, updates []storage.StatUpdate) error {
+	time.Sleep(time.Duration(s.slow.Load()))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, u := range updates {
