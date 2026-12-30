@@ -26,10 +26,10 @@ tested on the same adapter before it moved there.
 | Dunk contest | ✅ two PCSX2: World Challenge contests on courts 29 and 49, an Exhibition contest on court 41 |
 | Records, stats screens, leaderboards | ✅ two PCSX2 |
 | Forfeits, Rep and Street Points | 🧪 automated tests. The amounts are our own, see [Rep and Street Points](#rep-and-street-points) |
-| Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. 🧪 A notice from EA Admin when a block stops your message. 🧪 Voice chat invites |
+| Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. 🧪 Voice chat invites |
 | Court passwords, Player Feedback | ✅ two PCSX2 |
-| Removing a player from a court | 🧪 Needs the PCSX2 patch, see [Boot from room](#boot-from-room). The disc never offers it on its own |
-| Edit Account | ✅ PCSX2. 🧪 The two mail choices |
+| Removing a player from a court | ✅ two PCSX2, with the patch only, see [Boot from room](#boot-from-room). The disc never offers it on its own |
+| Edit Account | ✅ PCSX2 |
 | Account recovery | 🧪 automated tests. ✅ PCSX2: the error shown without mail settings |
 | Friends' presence from other titles | 🧪 automated tests |
 | Relay for match and voice packets | ✅ match packets between two PCSX2 on one PC. 🧪 Voice, and two separate networks |
@@ -331,7 +331,8 @@ The disc has two texts for a failed `SEND`: `full` says the recipient's inbox is
 other status says the service may be down (`handleDefaultError` in `eaMssngr.const`, `0x4e54a4`). Neither fits a
 block, so the adapter accepts the message, drops it and sends the player a `RECV` from
 `EA_ADMIN` with `NOREPLY=1`. That field gives the disc's own "EA Admin" contact, which can't be answered
-(`0x4e60a8`, `0x307a68`).
+(`0x4e60a8`, `0x307a68`). The sender's own chat window still lists the undelivered line, because
+the disc's script adds it right after sending, without waiting for the reply.
 
 Challenge in the Messenger menu did not use `GINV` in PCSX2. It creates a game with `gcre` and asks the friend
 with a private `mesg`, and the friend's acceptance is a `gjoi`.
@@ -339,9 +340,6 @@ with a private `mesg`, and the friend's acceptance is a `gjoi`.
 The disc ignores `GNOT` from a player outside its roster (`0x4f1790`). For such an invite the adapter
 first sends a `ROST` without a flag, then the invite a second later. `ADMN`, and the lobby's
 `budd` push for tournament opponents (`0x4f73c8`), are not used.
-
-A message to a player who has blocked the sender is refused with `SENDuser`. The disc then shows
-that the EA Messenger service may be down. Which status gives a clearer text is open.
 
 ## Match reports and records
 
