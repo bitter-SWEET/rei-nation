@@ -13,9 +13,10 @@ commands, and `+ses` carries one numbered set of fields per player.
 ## Status
 
 "Two PCSX2" means two PCSX2 copies in Sockets mode on one PC, both with the
-[patch](#crash-or-freeze-at-match-start). Sign-in, records, a World Challenge game, court
-passwords and Player Feedback were tested on the current server layout, the rest on the
-same adapter before it moved there.
+[patch](#crash-or-freeze-at-match-start). These were tested on the current server layout:
+sign-in, records, new ballers and personas, World Challenge games, the contest on court 41,
+court passwords, chat, Messenger messages, leaderboards and Player Feedback. The rest was
+tested on the same adapter before it moved there.
 
 | Feature | Status |
 | --- | --- |
@@ -62,8 +63,15 @@ A command the adapter does not know is logged by name and gets no reply.
 - After `pers` it sends `gpro PERS=<own persona>` and an empty `usld`, and waits for
   both. `usld` (`0x4e4190`) returns up to 1001 bytes that `ussv` saved.
 - With no baller stored it opens the baller screen, which sends `cbal`.
-- `edit` (`0x34dfd4`) sends `NAME`, `PASS`, `CHNG`, `MAIL` and `SPAM`. `lost`
-  (`0x4de1c0`) sends `MAIL` for a forgotten name or `NAME` for a forgotten password.
+- Edit My Account first sends `user NAME=<account>` (`0x4de680`), usually before `pers`,
+  and fills its form from `NAME`, `MAIL` and `SPAM` in the reply (`0x4ddde8`, `0x34cf5c`).
+  Every other menu sends `user` with `PERS`. The adapter answers `NAME` only for the account
+  signed in on that connection. The two mail choices in `SPAM` aren't stored and always read `NN`.
+- `edit` (`0x34dfd4`) sends `NAME`, `PASS`, `CHNG`, `MAIL` and `SPAM`. The form has
+  no box for the current password: `PASS` is the one used to sign in and `CHNG` is the one typed.
+  Both are plain text, because the disc encodes passwords only in `auth`, `acct` and `pass`
+  (`0x4d7778`).
+- `lost` (`0x4de1c0`) sends `MAIL` for a forgotten name or `NAME` for a forgotten password.
   Recovery needs the server's mail settings and otherwise answers `lostneml`.
 - The menus parse web pages as WebOffer scripts (`0x4ee230`): a `%{ CMD=... %}` block
   of key=value lines. For `CMD=news` the text is everything after `%}`. The terms

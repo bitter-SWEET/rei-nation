@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"net/url"
 	"strings"
 
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/protocol/aries"
@@ -15,11 +16,50 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// Edit Account and recovery follow the NASCAR adapter. The disc sends the same
-// fields: NAME, PASS, CHNG and MAIL for edit, MAIL or NAME for lost (0x34dfd4, 0x4de1c0).
+// accountDetails fills the Edit My Account form, which sends user NAME=<account> (0x4de680)
+// and reads NAME, MAIL and SPAM. Only the account's own connection may see its email address.
+func (l *lobby) accountDetails(ctx context.Context, p *player, field string) {
+	if p.account.ID == 0 || !strings.EqualFold(nameValue(field), p.account.Name) {
+		p.client.Send(aries.Reply("userimst", nil))
+		return
+	}
+	// Read it again, because edit may have changed the address since sign-in.
+	a, found, err := l.env.Store.Account(ctx, p.account.Name)
+	if err != nil {
+		l.storeFailure(p.client, "user", err)
+		return
+	}
+	if !found || a.ID != p.account.ID {
+		p.client.Send(aries.Reply("userimst", nil))
+		return
+	}
+	p.client.Send(aries.Reply("user", map[string]string{"NAME": a.Name, "MAIL": a.Mail, "SPAM": "NN"}))
+}
+
+// editPassword reads PASS and CHNG in edit. The disc encodes passwords only in auth, acct
+// and pass (0x4d7778), so these are plain text with %xx escapes (0x4e25b8).
+func editPassword(field string) ([]byte, error) {
+	if len(field) >= 2 && field[0] == '"' && field[len(field)-1] == '"' {
+		field = field[1 : len(field)-1]
+	}
+	password, err := url.PathUnescape(field)
+	// Sign-in reads at most 30 characters (0x4d77f0), so a longer one could never match.
+	if err != nil || len(password) == 0 || len(password) > 30 {
+		return nil, errors.New("invalid password field")
+	}
+	for i := range len(password) {
+		if password[i] < ' ' || password[i] > '~' {
+			return nil, errors.New("invalid password character")
+		}
+	}
+	return []byte(password), nil
+}
+
+// Edit Account and recovery follow the NASCAR adapter, apart from the plain passwords.
+// edit has NAME, PASS, CHNG and MAIL, and lost has MAIL or NAME (0x34dfd4, 0x4de1c0).
 func (l *lobby) editAccount(ctx context.Context, p *player, f map[string]string) {
 	name := nameValue(f["NAME"])
-	current, err := aries.DecodePassword(f["PASS"])
+	current, err := editPassword(f["PASS"])
 	if l.accounts == nil || !accountName.MatchString(name) || err != nil {
 		p.client.Send(aries.Reply("editpass", nil))
 		return
@@ -44,7 +84,7 @@ func (l *lobby) editAccount(ctx context.Context, p *player, f map[string]string)
 	}
 	hash := a.Hash
 	if replacement := f["CHNG"]; replacement != "" {
-		password, err := aries.DecodePassword(replacement)
+		password, err := editPassword(replacement)
 		if err != nil {
 			p.client.Send(aries.Reply("editpass", nil))
 			return

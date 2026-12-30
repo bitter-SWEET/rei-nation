@@ -210,7 +210,11 @@ func (l *lobby) Handle(ctx context.Context, c *aries.Client, f aries.Frame) {
 	case "gcrt":
 		l.loadCourt(ctx, p, fields["PERS"])
 	case "user":
-		l.lookupUser(ctx, p, fields)
+		if _, ok := fields["PERS"]; ok {
+			l.lookupUser(ctx, p, fields)
+		} else {
+			l.accountDetails(ctx, p, fields["NAME"])
+		}
 	case "move":
 		l.move(p, fields)
 	case "room":

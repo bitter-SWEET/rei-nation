@@ -41,7 +41,7 @@ func serve(t *testing.T, store *storage.Postgres, mail func(context.Context, str
 	return ln.Addr().String()
 }
 
-// Edit Account and recovery share NASCAR's wire fields and the shared accounts.
+// Edit Account and recovery use the shared accounts. Only edit sends plain passwords.
 func TestAccountEditAndRecovery(t *testing.T) {
 	store, _ := pgtest.Open(t)
 	type email struct{ recipient, subject, body string }
@@ -56,9 +56,9 @@ func TestAccountEditAndRecovery(t *testing.T) {
 	edited := nascartest.EncodePassword(t, "changed")
 	c.Send("acct", map[string]string{"NAME": name, "PASS": pass})
 	c.Expect("acct", nil)
-	c.Send("edit", map[string]string{"NAME": name, "PASS": edited, "MAIL": address})
+	c.Send("edit", map[string]string{"NAME": name, "PASS": "changed", "MAIL": address})
 	c.Expect("editpass", nil)
-	c.Send("edit", map[string]string{"NAME": name, "PASS": pass, "CHNG": edited, "MAIL": address})
+	c.Send("edit", map[string]string{"NAME": name, "PASS": "pass", "CHNG": "changed", "MAIL": address})
 	c.Expect("edit", nil)
 	c.Send("auth", map[string]string{"NAME": name, "PASS": pass})
 	c.Expect("authpass", nil)
@@ -81,7 +81,7 @@ func TestAccountEditAndRecovery(t *testing.T) {
 	c.Expect("auth", nil)
 	c.Send("auth", map[string]string{"NAME": name, "PASS": edited})
 	c.Expect("authpass", nil)
-	c.Send("edit", map[string]string{"NAME": name, "PASS": recovery, "CHNG": pass})
+	c.Send("edit", map[string]string{"NAME": name, "PASS": secret, "CHNG": "pass"})
 	c.Expect("edit", nil)
 	c.Send("auth", map[string]string{"NAME": name, "PASS": recovery})
 	c.Expect("authpass", nil)
@@ -93,6 +93,42 @@ func TestAccountEditAndRecovery(t *testing.T) {
 	c.Send("lost", map[string]string{"NAME": name + "None"})
 	c.Expect("lost", nil)
 	require.Empty(t, messages, "unknown account produced email")
+}
+
+// Edit My Account asks for the account by NAME before a persona is chosen. The reply holds
+// the email address, so nobody else may read it.
+func TestAccountDetails(t *testing.T) {
+	store, _ := pgtest.Open(t)
+	addr := serve(t, store, nil)
+	pass := nascartest.EncodePassword(t, "pass")
+	suffix := pgtest.Suffix()
+	mine, other := "mine"+suffix, "other"+suffix
+	c := nascartest.Dial(t, addr)
+	for _, name := range []string{mine, other} {
+		c.Send("acct", map[string]string{"NAME": name, "PASS": pass, "MAIL": name + "@example.test"})
+		c.Expect("acct", nil)
+	}
+	c.Send("user", map[string]string{"NAME": mine})
+	require.Empty(t, c.Expect("userimst", nil).Body, "answered before sign-in")
+
+	c.Send("auth", map[string]string{"NAME": mine, "PASS": pass})
+	c.Expect("auth", nil)
+	c.Send("user", map[string]string{"NAME": mine})
+	c.Expect("user", map[string]string{"NAME": mine, "MAIL": mine + "@example.test", "SPAM": "NN"})
+	for _, name := range []string{other, "none" + suffix, ""} {
+		c.Send("user", map[string]string{"NAME": name})
+		require.Empty(t, c.Expect("userimst", nil).Body, "answered for another account")
+	}
+
+	// The disc quotes a password with spaces and escapes %, which sign-in must then match.
+	c.Send("edit", map[string]string{"NAME": mine, "PASS": "pass", "CHNG": `"~a 50%25"`, "MAIL": "new" + suffix + "@example.test", "SPAM": "NN"})
+	c.Expect("edit", nil)
+	c.Send("auth", map[string]string{"NAME": mine, "PASS": pass})
+	c.Expect("authpass", nil)
+	c.Send("auth", map[string]string{"NAME": mine, "PASS": nascartest.EncodePassword(t, "~a 50%")})
+	c.Expect("auth", nil)
+	c.Send("user", map[string]string{"NAME": mine})
+	c.Expect("user", map[string]string{"MAIL": "new" + suffix + "@example.test"})
 }
 
 // The menu waits for rept forever, so every report is answered. Only complaints are saved.
