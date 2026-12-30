@@ -21,7 +21,8 @@ tested on the same adapter before it moved there.
 
 | Feature | Status |
 | --- | --- |
-| Accounts, personas, ballers, court creator, news pages | ✅ PCSX2 |
+| Accounts, personas, ballers, court creator, Terms and Conditions | ✅ PCSX2 |
+| News page | 🧪 automated tests. In PCSX2 the first version closed without showing any text, see [Web pages](#web-pages) |
 | Courts, chat, challenges, View Challenges, Best Match, Play Now | ✅ two PCSX2 |
 | World Challenge, NBA Challenge, Exhibition | ✅ two PCSX2: full games, result saved once, both players back in the lobby |
 | Dunk contest | ✅ two PCSX2: World Challenge contests, which count as Exhibition, and an Exhibition contest |
@@ -79,9 +80,22 @@ A command the adapter does not know is logged by name and gets no reply.
   (`0x4d7778`).
 - `lost` (`0x4de1c0`) sends `MAIL` for a forgotten name or `NAME` for a forgotten password.
   Recovery needs the server's mail settings and otherwise answers `lostneml`.
-- The menus parse web pages as WebOffer scripts (`0x4ee230`): a `%{ CMD=... %}` block
-  of key=value lines. For `CMD=news` the text is everything after `%}`. The terms
-  screen closes at once on a page without such a block.
+
+### Web pages
+
+News, Terms and Conditions and the other text pages open the same screen (`offer`), which
+parses the page as a WebOffer script (`0x4ee230`): a `%{ CMD=... %}` block of under 1024
+bytes with key=value lines. For `CMD=news` the text is everything after `%}`, up to the
+next `%{`. The screen closes at once on a page without such a block. The adapter first sent
+the news as plain text, so NEWS loaded and then returned to the menu.
+
+The screen shows as much text as fits its box, and R1 and L1 change the page. It takes up to
+1500 characters at a time (`0x2f1128`) and finds the next page by the last 64 characters
+shown, so a page must not repeat a passage that long.
+
+Only EA's shared menu (`mysetmnu`) has a FAQ entry, and no menu that players reach in this
+game leads to it. The News page therefore carries the same help on Rep, Street Points,
+quitting and pausing.
 
 ### Games
 

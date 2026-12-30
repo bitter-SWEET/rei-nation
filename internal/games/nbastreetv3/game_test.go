@@ -435,6 +435,25 @@ func TestConfigPointsMenusAtWebDocuments(t *testing.T) {
 	}
 }
 
+// The page screen closes without text unless the page has one CMD block, under
+// 0x400 bytes, with text after it (0x4ee230).
+func TestWebDocumentsHaveACommandBlock(t *testing.T) {
+	for path, body := range webDocuments {
+		block, text, ok := strings.Cut(body, "%}")
+		if !ok || !strings.HasPrefix(block, "%{ CMD=news\n") || len(block) >= 0x400 {
+			t.Errorf("%s has no usable command block: %q", path, body)
+		}
+		if strings.TrimSpace(text) == "" || strings.Contains(text, "%{") {
+			t.Errorf("%s has no usable text: %q", path, text)
+		}
+	}
+	for _, want := range []string{"Rep", "Street Points", "Quitting", "pause"} {
+		if !strings.Contains(webDocuments["/news.txt"], want) {
+			t.Errorf("the news does not explain %q", want)
+		}
+	}
+}
+
 func signIn(t *testing.T, addr, account, persona string) testClient {
 	c := dial(t, addr)
 	c.send("addr", map[string]string{"ADDR": "10.0.0." + strconv.Itoa(len(persona)), "PORT": "3658"})
