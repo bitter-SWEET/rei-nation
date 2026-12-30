@@ -21,9 +21,10 @@ to the current server layout.
 | Accounts, personas, ballers, court creator, news pages | ✅ PCSX2 |
 | Courts, chat, challenges, View Challenges, Best Match, Play Now | ✅ two PCSX2 |
 | World Challenge, NBA Challenge, Exhibition | ✅ two PCSX2: full games, result saved once, both players back in the lobby |
-| Dunk contest | ✅ two PCSX2: World Challenge contest on court 29. 🧪 Courts 41 and 49, and Exhibition contests |
+| Dunk contest | ✅ two PCSX2: World Challenge contests on courts 29 and 49. 🧪 Court 41 and Exhibition contests |
 | Records, stats screens, leaderboards | ✅ two PCSX2. Rep, balance and forfeits always show 0 |
 | Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. 🧪 Messaging someone who has blocked you, voice chat invites |
+| Court passwords, Player Feedback | 🧪 automated tests |
 | Removing a player from a court | 🧪 automated tests |
 | Edit Account and account recovery | 🧪 automated tests |
 | Friends' presence from other titles | 🧪 automated tests |
@@ -101,6 +102,20 @@ commands rather than chat (`0x2d8c90`): `requesthome`, `requestneutral`,
 and `bootCommand`. The client sends these with `ATTR=N3`, so the server must relay
 private messages for two players to start a match.
 
+### Court passwords
+
+`room` carries `PASS` when the creator types one (`0x2dfa68`). In `+rom`, bit 16 of `F` (the
+letter `P`) marks the court as private. The disc stores "No" for such a court and "Yes"
+otherwise (`0x4d8aa0`), and the menus read that as `room_N_pub` (`0x2e00e0`). The court list
+then opens `room_pw`, which sends `move` with `IDENT` and `PASS` (`0x2deb98`). Status `pass`
+shows "Invalid Password." (`0x27e0d8`). The menus send no password when a player returns to
+their own court (`roomCreator=1`), so the adapter lets the creator in without one.
+
+Retail's rule for challenges made inside a private court is unknown. The adapter shows them
+only to players in that court, the court's creator, and anyone a
+player in the challenge has sent a private message, which is how Messenger challenges a friend. The invited friend gets `+gam` before
+the message. Others get `gjoipass`, and Best Match and Play Now skip the game.
+
 ### Baller and profile replies
 
 Commands sent through `0x2de4e8` (`cbal`, `ccrt`, `ctbk`, `ctms`, `gbal`, `gcre`,
@@ -165,7 +180,7 @@ code at `0x341340`. Missing keys fall back to those defaults.
 | --- | --- | --- |
 | Subscribe | `sele ROOMS=1 MYGAME=1 USERS=1 GAMES=1 ASYNC=1` (`0x2dd81c`). NASCAR uses `ROOMS=1 USERS=1 RANKS=1 MESGS=1`. Reply fields `MORE`, `SLOTS`, `STATS`. | Read |
 | Remove a player | `kick` with `PERS` (`0x2e001c`). The menu offers it only to the player who made the court. The server answers `kickauth` to anyone else, and sends the removed player a `+who` without a room, which shows "You have been booted from the room." (`0x4d8804`, `0x2db888`). | Read |
-| Room browser | `room`, `move`, `+rom`, `+usr`, `+who`, `+pop`. Password rooms use `room_pw`. Rooms are named `City.Court`. `D` in `+rom` (`DESC` in `room`) is a court number the client turns into a name (`0x2e0240`): 25 is a player-made court named `@City.Persona`, 29, 41 and 49 are dunk contests, and blank reads as 0. `General.General` is a shared room the lists hide. The `BEGI.`, `ELIT.` and `HEAD.` prefixes belong to an EASO screen this lobby does not use. `R` in `+who` and `+usr` is the room number (`0x4da7b4`). | Read |
+| Room browser | `room`, `move`, `+rom`, `+usr`, `+who`, `+pop`. Password rooms are described under [Court passwords](#court-passwords). Rooms are named `City.Court`. `D` in `+rom` (`DESC` in `room`) is a court number the client turns into a name (`0x2e0240`): 25 is a player-made court named `@City.Persona`, 29, 41 and 49 are dunk contests, and blank reads as 0. `General.General` is a shared room the lists hide. The `BEGI.`, `ELIT.` and `HEAD.` prefixes belong to an EASO screen this lobby does not use. `R` in `+who` and `+usr` is the room number (`0x4da7b4`). | Read |
 | Async pushes | `+agm`, `+bud`, `+gam`, `+mgm`, `+msg`, `+nfo`, `+onl`, `+pas`, `+rnk`, `+ses`, `+snp`, `+sst`, `+usm`, `+usr`, `+uss`, `+ust`, `+who`. NASCAR handles only a subset. | Read |
 | Game create | `gcre` from `EASO_MATCHUP.CreateRoom`. The builder at `0x2e1d00` uses `NAME`, `MINSIZE`, `MAXSIZE`, `CUSTFLAGS`, `SYSFLAGS`, `PARAMS`, `USERPARAMS`. `PARAMS` is six 16-byte texts, then hex numbers. Number 12 is the game type, 13 the mode, 15 marks a player-made court and 16 is the court. | Live |
 | Game join/leave | `gjoi` with `NAME`, `USERFLAGS`, `USERPARAMS`. `glea` with `NAME`. `gdel` with `NAME`, `FORCE`. `gset` with `USERFLAGS`. | Read |
@@ -279,6 +294,9 @@ The disc ignores `GNOT` from a player outside its roster (`0x4f1790`). For such 
 first sends a `ROST` without a flag, then the invite a second later. `ADMN`, and the lobby's
 `budd` push for tournament opponents (`0x4f73c8`), are not used.
 
+A message to a player who has blocked the sender is refused with `SENDuser`. The disc then shows
+that the EA Messenger service may be down. Which status gives a clearer text is open.
+
 ## Match reports and records
 
 After a match each client signs in again on a new socket and sends `rank`, then
@@ -324,8 +342,9 @@ forfeits stay 0 because how retail awarded them is unknown. `STAT` has no dunk c
 slots, so a contest counts in the record of its `GAMEMODE`.
 
 `EASO_LOBBY.SendScoreReport` is a second report builder with `REPT`, `SCORE0`,
-`SCORE1`, `VERS`, `SLUS`, `FROM`, `DISC`. `rept` and `sviw` have not been seen from the
-menus. `EASO_CAREER` reads trophies, medals and the last ten games.
+`SCORE1`, `VERS`, `SLUS`, `FROM`, `DISC`. The disc also has builders for `chal`, `quik`,
+`sviw` and `sdta`, which have not been seen from the menus, and sends `line` with
+`/QUIT NOW` without waiting for a reply. `EASO_CAREER` reads trophies, medals and the last ten games.
 
 ## Stats
 
@@ -341,6 +360,15 @@ What the public [stats document](../../services/stats.md) reports:
 
 A match ends in the document when either player signs in again, or after 2 hours.
 `map` is `null`, because the court numbers have not been matched to names.
+
+## Player Feedback
+
+`rept` (`0x32bdac`) sends `PERS`, `TYPE`, `TEXT`, `LANG` and `PROD`, and the menu waits for the
+reply without a timeout. `TYPE` is `honest` or `goodsession` for praise, and `badname`,
+`cheating`, `screaming`, `harassment`, `language`, `racist` or `disruptive` for a complaint
+(`rptuser.const`). The reply handler (`0x32bf00`) shows success on an empty status. The adapter
+saves one complaint per account and target in `player_reports`, as NASCAR does. It logs praise
+and never logs or saves `TEXT`.
 
 ## Rankings
 

@@ -16,36 +16,40 @@ import (
 
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/games/nbastreetv3"
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/protocol/aries"
+	"github.com/dead-game-entrepreneurs/rei-nation/internal/storage"
 	"github.com/dead-game-entrepreneurs/rei-nation/internal/title"
 	"github.com/dead-game-entrepreneurs/rei-nation/tests/support/nascartest"
 	"github.com/dead-game-entrepreneurs/rei-nation/tests/support/pgtest"
 )
 
+// serve runs the lobby on a loopback port until the test ends.
+func serve(t *testing.T, store *storage.Postgres, mail func(context.Context, string, string, string) error) string {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	h := nbastreetv3.Definition().New(title.Env{
+		PublicIP: netip.MustParseAddr("127.0.0.1"), Store: store,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), SendRecoveryMail: mail,
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- aries.Serve(ctx, ln, h) }()
+	t.Cleanup(func() {
+		cancel()
+		assert.NoError(t, <-done)
+	})
+	return ln.Addr().String()
+}
+
 // Edit Account and recovery share NASCAR's wire fields and the shared accounts.
 func TestAccountEditAndRecovery(t *testing.T) {
 	store, _ := pgtest.Open(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	ln, err := net.Listen("tcp4", "127.0.0.1:0")
-	require.NoError(t, err)
 	type email struct{ recipient, subject, body string }
 	messages := make(chan email, 4)
-	h := nbastreetv3.Definition().New(title.Env{
-		PublicIP: netip.MustParseAddr("127.0.0.1"), Store: store,
-		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		SendRecoveryMail: func(_ context.Context, recipient, subject, body string) error {
-			messages <- email{recipient, subject, body}
-			return nil
-		},
-	})
-	done := make(chan error, 1)
-	go func() { done <- aries.Serve(ctx, ln, h) }()
-	defer func() {
-		cancel()
-		assert.NoError(t, <-done)
-	}()
-	c := nascartest.Dial(t, ln.Addr().String())
+	c := nascartest.Dial(t, serve(t, store, func(_ context.Context, recipient, subject, body string) error {
+		messages <- email{recipient, subject, body}
+		return nil
+	}))
 	name := "Recovery" + strconv.FormatInt(time.Now().UnixNano(), 36)
 	address := name + "@example.test"
 	pass := nascartest.EncodePassword(t, "pass")
@@ -89,4 +93,39 @@ func TestAccountEditAndRecovery(t *testing.T) {
 	c.Send("lost", map[string]string{"NAME": name + "None"})
 	c.Expect("lost", nil)
 	require.Empty(t, messages, "unknown account produced email")
+}
+
+// The menu waits for rept forever, so every report is answered. Only complaints are saved.
+func TestPlayerFeedback(t *testing.T) {
+	store, _ := pgtest.Open(t)
+	c := nascartest.Dial(t, serve(t, store, nil))
+	c.Send("rept", map[string]string{"PERS": "Nobody", "TYPE": "cheating"})
+	c.Expect("reptmaut", nil)
+
+	suffix := pgtest.Suffix()
+	target := pgtest.Personas(t, store, suffix, "tgt")[0].Name
+	name := "rep" + suffix
+	pass := nascartest.EncodePassword(t, "pass")
+	c.Send("acct", map[string]string{"NAME": name, "PASS": pass})
+	c.Expect("acct", nil)
+	c.Send("auth", map[string]string{"NAME": name, "PASS": pass})
+	c.Expect("auth", nil)
+	persona := "R" + suffix
+	c.Send("cper", map[string]string{"PERS": persona})
+	c.Expect("cper", nil)
+	c.Send("pers", map[string]string{"PERS": persona})
+	c.Expect("pers", nil)
+
+	report := func(pers, kind string) int {
+		c.Send("rept", map[string]string{"PERS": pers, "TYPE": kind, "TEXT": "", "LANG": "en", "PROD": "test"})
+		c.Expect("rept", nil)
+		rating, err := store.Reputation(context.Background(), "nbastreetv3", target)
+		require.NoError(t, err)
+		return rating
+	}
+	require.Equal(t, 5, report(target, "goodsession"), "praise counted as a complaint")
+	require.Equal(t, 5, report(target, "unheard-of"))
+	require.Equal(t, 5, report("Nobody"+suffix[:3], "cheating"))
+	require.Equal(t, 4, report(target, "cheating"))
+	require.Equal(t, 4, report(target, "language"), "one player's second complaint counted again")
 }

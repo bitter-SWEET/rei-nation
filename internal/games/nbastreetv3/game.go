@@ -236,6 +236,8 @@ func (l *lobby) Handle(ctx context.Context, c *aries.Client, f aries.Frame) {
 		c.Send(aries.Reply("uatr", nil))
 	case "edit":
 		l.editAccount(ctx, p, fields)
+	case "rept":
+		l.feedback(ctx, p, fields)
 	case "lost":
 		l.recoverAccount(ctx, p, fields)
 	default:
@@ -336,7 +338,7 @@ func (l *lobby) subscribe(p *player, body string) {
 		case "ROOMS=1":
 			l.listRooms(p)
 		case "GAMES=1":
-			for _, g := range l.openGames() {
+			for _, g := range l.gamesFor(p) {
 				p.client.Send(aries.Reply("+gam", g.record(nil)))
 			}
 			l.listRoomGames(p)

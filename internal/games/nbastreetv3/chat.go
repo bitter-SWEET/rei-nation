@@ -53,6 +53,10 @@ func (l *lobby) message(p *player, f map[string]string) {
 			return
 		}
 		p.client.Send(aries.Reply("mesg", nil))
+		if g := p.game; g != nil && !g.started && !g.openTo(to) {
+			g.invited[to.personaID] = true
+			to.client.Send(aries.Reply("+gam", g.record(nil)))
+		}
 		to.client.Send(chatFrame(p, text, flags|flagPrivate))
 		return
 	}

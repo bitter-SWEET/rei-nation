@@ -25,12 +25,14 @@ const (
 	roomLimit    = 50
 	maxUserRooms = 50
 	maxRoomDesc  = 131 // D is a 0x84-byte buffer (0x4d89f0).
+	maxRoomPass  = 32
 )
 
 type room struct {
 	id        int
 	name      string
 	desc      string // The court number. 25 is a player-made court (0x2df9e8).
+	pass      string // Empty lets anyone in.
 	permanent bool
 	owner     int64 // The persona that made the court.
 	members   map[*player]bool
@@ -44,9 +46,24 @@ func newRooms() (map[int]*room, int) {
 	return rooms, len(defaultRooms) + 1
 }
 
+// flags sets bit 16 on a court with a password. The court browser asks for one when
+// it is set (0x4d8aa0, 0x2e00e0).
+func (r *room) flags() string {
+	if r.pass != "" {
+		return "AP"
+	}
+	return "A"
+}
+
+// admits reports whether p may enter with this password. The disc sends none when a
+// player returns to their own court.
+func (r *room) admits(p *player, pass string) bool {
+	return r.pass == "" || p.room == r || r.owner == p.personaID || r.pass == pass
+}
+
 func roomInfo(r *room) aries.Frame {
 	return aries.Reply("+rom", map[string]string{
-		"I": strconv.Itoa(r.id), "N": r.name, "DN": r.name, "D": r.desc, "F": "A",
+		"I": strconv.Itoa(r.id), "N": r.name, "DN": r.name, "D": r.desc, "F": r.flags(),
 		"T": strconv.Itoa(len(r.members)), "L": strconv.Itoa(roomLimit),
 	})
 }
@@ -102,6 +119,9 @@ func (l *lobby) move(p *player, f map[string]string) {
 		p.client.Send(aries.Reply("moveurom", nil))
 	case len(r.members) >= roomLimit && p.room != r:
 		p.client.Send(aries.Reply("movefull", nil))
+	case !r.admits(p, nameValue(f["PASS"])):
+		p.client.Send(aries.Reply("movepass", nil)) // Shown as "Invalid Password." (0x27e0d8).
+		p.client.Log().Info("room refused", "room", r.id, "reason", "password")
 	default:
 		l.joinRoom(p, r, "move")
 		p.client.Log().Info("room entered", "room", r.id, "court", numberOr(r.desc, "none"))
@@ -122,11 +142,16 @@ func (l *lobby) createRoom(p *player, f map[string]string) {
 		p.client.Send(aries.Reply("roomdupl", nil))
 		return
 	}
+	pass := nameValue(f["PASS"])
+	if !wireText(pass, maxRoomPass) {
+		p.client.Send(aries.Reply("roompass", nil))
+		return
+	}
 	desc := nameValue(f["DESC"])
 	if !wireText(desc, maxRoomDesc) {
 		desc = ""
 	}
-	r := &room{id: l.nextRoom, name: name, desc: desc, owner: p.personaID, members: make(map[*player]bool)}
+	r := &room{id: l.nextRoom, name: name, desc: desc, pass: pass, owner: p.personaID, members: make(map[*player]bool)}
 	l.nextRoom++
 	l.rooms[r.id] = r
 	l.joinRoom(p, r, "room")
@@ -140,7 +165,7 @@ func (l *lobby) joinRoom(p *player, r *room, tag string) {
 	}
 	p.client.Send(aries.Reply(tag, map[string]string{
 		"IDENT": strconv.Itoa(r.id), "NAME": r.name, "COUNT": strconv.Itoa(len(r.members)),
-		"FLAGS": "A", "LIMIT": strconv.Itoa(roomLimit), "DESC": r.desc,
+		"FLAGS": r.flags(), "LIMIT": strconv.Itoa(roomLimit), "DESC": r.desc,
 	}))
 	l.listRoomGames(p)
 	l.broadcast(roomInfo(r))
@@ -199,16 +224,16 @@ func (l *lobby) leaveRoom(p *player) {
 // playerInfo follows the record parsed at 0x4da578, where R is the room number, not its name.
 // The court's player card reads wins and losses from S (0x2e16a8), a 0x84-byte buffer.
 func (l *lobby) playerInfo(p *player) map[string]string {
-	roomID, roomName, roomCount := "0", "", "0"
+	roomID, roomName, roomCount, roomFlags := "0", "", "0", "A"
 	if p.room != nil {
-		roomID, roomName, roomCount = strconv.Itoa(p.room.id), p.room.name, strconv.Itoa(len(p.room.members))
+		roomID, roomName, roomCount, roomFlags = strconv.Itoa(p.room.id), p.room.name, strconv.Itoa(len(p.room.members)), p.room.flags()
 	}
 	remote := p.client.Addr().String()
 	return map[string]string{
 		"I": strconv.FormatInt(p.personaID, 10), "M": p.account.Name, "N": p.persona, "F": "", "P": "80",
 		"S": p.record, "X": "", "G": "0", "AT": "", "CL": "511", "LV": "1049601", "MD": "0", "R": roomID,
 		"US": "", "HW": "0", "RP": "0", "LO": p.account.Loc, "CI": "0", "CT": "0",
-		"A": remote, "LA": p.localAddr(), "RI": roomID, "RT": roomCount, "RM": roomName, "RF": "A",
+		"A": remote, "LA": p.localAddr(), "RI": roomID, "RT": roomCount, "RM": roomName, "RF": roomFlags,
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +39,14 @@ type match struct {
 	seed                uint32
 	when                int64
 	started             bool
+	court               *room          // Set when the court has a password.
+	invited             map[int64]bool // Personas from outside it that a player here messaged.
+}
+
+// openTo reports whether p may see and join the game. A challenge from Messenger reaches
+// friends outside the court, so a private message from a player in the game lets them in.
+func (g *match) openTo(p *player) bool {
+	return g.court == nil || g.court == p.room || g.court.owner == p.personaID || g.index(p) >= 0 || g.invited[p.personaID]
 }
 
 func (g *match) host() *player { return g.members[0].p }
@@ -88,7 +97,7 @@ func atoiDefault(s string, def int) int {
 func (l *lobby) searchGames(p *player, f map[string]string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	games := l.openGames()
+	games := l.gamesFor(p)
 	start := max(atoiDefault(f["START"], 0), 0)
 	count := min(max(atoiDefault(f["COUNT"], 50), 0), 100)
 	if start > len(games) {
@@ -112,14 +121,24 @@ func (l *lobby) openGames() []*match {
 	return games
 }
 
+// gamesFor is openGames without the games p may not join.
+func (l *lobby) gamesFor(p *player) []*match {
+	return slices.DeleteFunc(l.openGames(), func(g *match) bool { return !g.openTo(p) })
+}
+
 // announceGame updates the search results with +gam and the game's own room with +agm.
 // A record without NAME removes the game (0x4d9920, 0x4d9b00).
 func (l *lobby) announceGame(g *match) {
 	info := g.record(nil)
-	if g.started || l.games[g.id] == nil {
+	removed := g.started || l.games[g.id] == nil
+	if removed {
 		info = map[string]string{"IDENT": strconv.Itoa(g.id)}
 	}
-	l.broadcast(aries.Reply("+gam", info))
+	for _, p := range l.online {
+		if removed || g.openTo(p) {
+			p.client.Send(aries.Reply("+gam", info))
+		}
+	}
 	if r := l.rooms[atoiDefault(g.room, 0)]; r != nil {
 		for member := range r.members {
 			member.client.Send(aries.Reply("+agm", info))
@@ -189,6 +208,9 @@ func (l *lobby) createGame(p *player, f map[string]string) {
 			p.client.Send(aries.Reply("gcredupl", nil))
 			return
 		}
+	}
+	if r := l.rooms[atoiDefault(g.room, 0)]; r != nil && r.pass != "" {
+		g.court, g.invited = r, make(map[int64]bool)
 	}
 	l.leaveGame(p)
 	var random [4]byte
@@ -260,7 +282,7 @@ func (l *lobby) joinGame(p *player, f map[string]string) {
 		p.client.Send(aries.Reply("+mgm", g.record(p)))
 	case g.started:
 		p.client.Send(aries.Reply("gjoiprog", nil))
-	case g.pass != "" && g.pass != nameValue(f["PASS"]):
+	case g.pass != "" && g.pass != nameValue(f["PASS"]), !g.openTo(p):
 		p.client.Send(aries.Reply("gjoipass", nil))
 	case len(g.members) >= g.maxSize:
 		p.client.Send(aries.Reply("gjoifull", nil))
@@ -303,7 +325,7 @@ func (l *lobby) quickGame(p *player, f map[string]string) {
 	if f["OPTIMATCH"] == "1" {
 		wantType, wantMode = atoiDefault(f["GAMETYPE"], 0), atoiDefault(f["GAMEMODE"], 0)
 	}
-	for _, g := range l.openGames() {
+	for _, g := range l.gamesFor(p) {
 		if gameType, mode := gameKind(g.params); gameType != wantType || mode != wantMode {
 			continue
 		}

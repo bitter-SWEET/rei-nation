@@ -635,6 +635,88 @@ func TestCourtCreatorRemovesPlayer(t *testing.T) {
 	}
 }
 
+// A court password keeps strangers out of the court and out of its challenges.
+func TestCourtPassword(t *testing.T) {
+	addr := startLobby(t)
+	host := signIn(t, addr, "host", "Hoster")
+	guest := signIn(t, addr, "guest", "Visitor")
+	code := func(c testClient, tag string, fields map[string]string) string {
+		c.send(tag, fields)
+		f := until(c, tag)
+		return strings.TrimRight(string(f.Code[:]), "\x00")
+	}
+	court := map[string]string{"NAME": "@Harlem.Hoster", "DESC": "25", "PASS": "ab12"}
+	if got := code(host, "room", court); got != "" {
+		t.Fatalf("room answered %q", got)
+	}
+	var ident string
+	for {
+		if f := until(guest, "+rom").Fields(); f["N"] == "@Harlem.Hoster" {
+			if ident = f["I"]; f["F"] != "AP" {
+				t.Fatalf("a court with a password was listed with flags %q", f["F"])
+			}
+			for _, value := range f {
+				if strings.Contains(value, "ab12") {
+					t.Fatal("the court list holds the password")
+				}
+			}
+			break
+		}
+	}
+	for _, pass := range []string{"", "AB12", "ab1"} {
+		fields := map[string]string{"IDENT": ident}
+		if pass != "" {
+			fields["PASS"] = pass
+		}
+		if got := code(guest, "move", fields); got != "pass" {
+			t.Fatalf("move with password %q answered %q", pass, got)
+		}
+	}
+
+	// The court's challenge is missing from every list outside it.
+	if got := code(host, "gcre", map[string]string{"NAME": "Run It", "MINSIZE": "2", "MAXSIZE": "2", "PARAMS": "Hoster,,,,,,-1,-1,-1,-1,-1,-1,,2,1,1,1,1,0,0\n"}); got != "" {
+		t.Fatalf("gcre answered %q", got)
+	}
+	count := func() string {
+		guest.send("gsea", map[string]string{"START": "0", "COUNT": "50"})
+		return until(guest, "gsea").Fields()["COUNT"]
+	}
+	if n := count(); n != "0" {
+		t.Fatalf("an outsider found %s games", n)
+	}
+	if got := code(guest, "gjoi", map[string]string{"NAME": "Run It"}); got != "pass" {
+		t.Fatalf("an outsider's gjoi answered %q", got)
+	}
+	best := map[string]string{"SIZE": "2", "OPTIMATCH": "1", "GAMETYPE": "0", "GAMEMODE": "0"}
+	if got := code(guest, "gqwk", best); got != "ugam" {
+		t.Fatalf("an outsider's Best Match answered %q", got)
+	}
+
+	// A challenge sent to a friend outside the court carries the game first.
+	host.send("mesg", map[string]string{"PRIV": "Visitor", "TEXT": "challenge", "ATTR": "N3"})
+	if f := until(guest, "+gam").Fields(); f["NAME"] != "Run It" {
+		t.Fatalf("challenged friend got %v", f)
+	}
+	until(guest, "+msg")
+	if got := code(guest, "gjoi", map[string]string{"NAME": "Run It"}); got != "" {
+		t.Fatalf("a challenged friend's gjoi answered %q", got)
+	}
+	if got := code(guest, "glea", map[string]string{"NAME": "Run It"}); got != "" {
+		t.Fatalf("glea answered %q", got)
+	}
+
+	if got := code(guest, "move", map[string]string{"IDENT": ident, "PASS": "ab12"}); got != "" {
+		t.Fatalf("move with the right password answered %q", got)
+	}
+	// The disc sends no password when the creator comes back.
+	if got := code(host, "move", map[string]string{"IDENT": "2"}); got != "" {
+		t.Fatalf("move answered %q", got)
+	}
+	if got := code(host, "move", map[string]string{"IDENT": ident}); got != "" {
+		t.Fatalf("the creator's return answered %q", got)
+	}
+}
+
 // Best Match asks for one kind of game. Play Now takes only NBA Challenges.
 func TestQuickGameJoinsRequestedKind(t *testing.T) {
 	addr := startLobby(t)
