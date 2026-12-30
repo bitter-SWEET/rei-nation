@@ -27,7 +27,7 @@ tested on the same adapter before it moved there.
 | Records, stats screens, leaderboards | ✅ two PCSX2. Rep, balance and forfeits always show 0 |
 | Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. 🧪 A notice from EA Admin when a block stops your message. 🧪 Voice chat invites |
 | Court passwords, Player Feedback | ✅ two PCSX2 |
-| Removing a player from a court | Not offered by the disc, see [Lobby](#lobby-rooms-and-games) |
+| Removing a player from a court | 🧪 Needs the PCSX2 patch, see [Boot from room](#boot-from-room). The disc never offers it on its own |
 | Edit Account | ✅ PCSX2. 🧪 The two mail choices |
 | Account recovery | 🧪 automated tests. ✅ PCSX2: the error shown without mail settings |
 | Friends' presence from other titles | 🧪 automated tests |
@@ -196,7 +196,7 @@ code at `0x341340`. Missing keys fall back to those defaults.
 | Stage | Client behavior | Status |
 | --- | --- | --- |
 | Subscribe | `sele ROOMS=1 MYGAME=1 USERS=1 GAMES=1 ASYNC=1` (`0x2dd81c`). NASCAR uses `ROOMS=1 USERS=1 RANKS=1 MESGS=1`. Reply fields `MORE`, `SLOTS`, `STATS`. | Read |
-| Remove a player | The player menu (`useraction.const`) builds a "BOOT FROM ROOM" row that sends `kick PERS=<persona>` (`0x2e001c`), but its script only ever hides the row and uses `userIsRoomCreator` only in a trace. No menu can send `kick`, so the adapter does not answer it. | Read / live |
+| Remove a player | `kick PERS=<persona>` (`0x2e001c`) from the "BOOT FROM ROOM" row, which the disc never shows without the [patch](#boot-from-room). The server answers `kickauth` to anyone but the player who made the court, and sends the removed player a `+who` without a room, which shows "You have been booted from the room." (`0x4d8804`, `0x2db888`). They can come back unless the court has a password. | Read / 🧪 |
 | Room browser | `room`, `move`, `+rom`, `+usr`, `+who`, `+pop`. Password rooms are described under [Court passwords](#court-passwords). Rooms are named `City.Court`. `D` in `+rom` (`DESC` in `room`) is a court number the client turns into a name (`0x2e0240`): 25 is a player-made court named `@City.Persona`, 29, 41 and 49 are dunk contests, and blank reads as 0. `General.General` is a shared room the lists hide. The `BEGI.`, `ELIT.` and `HEAD.` prefixes belong to an EASO screen this lobby does not use. `R` in `+who` and `+usr` is the room number (`0x4da7b4`). | Read |
 | Async pushes | `+agm`, `+bud`, `+gam`, `+mgm`, `+msg`, `+nfo`, `+onl`, `+pas`, `+rnk`, `+ses`, `+snp`, `+sst`, `+usm`, `+usr`, `+uss`, `+ust`, `+who`. NASCAR handles only a subset. | Read |
 | Game create | `gcre` from `EASO_MATCHUP.CreateRoom`. The builder at `0x2e1d00` uses `NAME`, `MINSIZE`, `MAXSIZE`, `CUSTFLAGS`, `SYSFLAGS`, `PARAMS`, `USERPARAMS`. `PARAMS` is six 16-byte texts, then hex numbers. Number 12 is the game type, 13 the mode, 15 marks a player-made court and 16 is the court. | Live |
@@ -243,6 +243,24 @@ Patches** on, and restart the game. A simulation of the pump with savestate memo
 replays 16 entries without the patch and none with it. In PCSX2, the first four match
 starts with the patch had no crash, freeze or `X` lookup, and a match loaded on both
 clients. All four starts before it lost one client.
+
+### Boot from room
+
+The player menu (`useraction.const`) has a "BOOT FROM ROOM" row and the code behind it, but
+`show()` only ever hides the row and uses `userIsRoomCreator()` only in a debug trace. No
+server reply can bring it back, so a real PS2 or an unpatched PCSX2 never shows it. Being
+removed needs no patch.
+
+The same pnach file makes two changes:
+
+- `getAmIRoomCreator` (`0x27c1f8`) reads a flag that the disc sets only when you reopen your
+  court from the map, not when you create it. It now compares the ID of your court (`0x2df900`)
+  with the ID of the current one (`+0x10bc`).
+- The traces in `show()` (script offset `0x111f4`) become: if I made this court, and the row
+  is for another player in the court's list, add "BOOT FROM ROOM".
+
+The script was at `0x1dbc8b4` in all four savestates that had it loaded. The patch checks the bytes
+around it and changes nothing if they are somewhere else, in which case the row stays hidden.
 
 ## Peer traffic
 

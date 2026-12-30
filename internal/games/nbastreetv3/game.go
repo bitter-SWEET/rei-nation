@@ -221,6 +221,8 @@ func (l *lobby) Handle(ctx context.Context, c *aries.Client, f aries.Frame) {
 		l.move(p, fields)
 	case "room":
 		l.createRoom(p, fields)
+	case "kick":
+		l.kick(p, fields)
 	case "gsea":
 		l.searchGames(p, fields)
 	case "gcre":
