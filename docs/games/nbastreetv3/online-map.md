@@ -25,7 +25,7 @@ tested on the same adapter before it moved there.
 | World Challenge, NBA Challenge, Exhibition | ✅ two PCSX2: full games, result saved once, both players back in the lobby |
 | Dunk contest | ✅ two PCSX2: World Challenge contests on courts 29 and 49, an Exhibition contest on court 41 |
 | Records, stats screens, leaderboards | ✅ two PCSX2. Rep, balance and forfeits always show 0 |
-| Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. A message to someone who has blocked you is refused with a misleading text. 🧪 Voice chat invites |
+| Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. 🧪 A notice from EA Admin when a block stops your message. 🧪 Voice chat invites |
 | Court passwords, Player Feedback | ✅ two PCSX2 |
 | Removing a player from a court | Not offered by the disc, see [Lobby](#lobby-rooms-and-games) |
 | Edit Account | ✅ PCSX2. 🧪 The two mail choices |
@@ -303,6 +303,12 @@ with `EPGT`, `RGET` and `PSET` and does not send `AUTH` again, so the server mus
 with `T` showed as a friend. `RNOT CHNG=A` without a flag turns a pending entry into a friend, and
 `CHNG=D` deletes it. The player who accepts or blocks a request needs an `RNOT` too, because the disc updates
 its own entry (`0x4f3eb8`) but redraws the list only on `RNOT` (`0x4f37a8`).
+
+The disc has two texts for a failed `SEND`: `full` says the recipient's inbox is full, and any
+other status says the service may be down (`handleDefaultError` in `eaMssngr.const`, `0x4e54a4`). Neither fits a
+block, so the adapter accepts the message, drops it and sends the player a `RECV` from
+`EA_ADMIN` with `NOREPLY=1`. That field gives the disc's own "EA Admin" contact, which can't be answered
+(`0x4e60a8`, `0x307a68`).
 
 Challenge in the Messenger menu did not use `GINV` in PCSX2. It creates a game with `gcre` and asks the friend
 with a private `mesg`, and the friend's acceptance is a `gjoi`.

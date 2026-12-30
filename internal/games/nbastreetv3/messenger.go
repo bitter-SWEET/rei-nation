@@ -93,6 +93,7 @@ func (m *messenger) Handle(ctx context.Context, conn *aries.Client, f aries.Fram
 		return
 	}
 	code := ""
+	var refused []string
 	switch f.Tag {
 	case "PSET":
 		m.setPresence(user, fields)
@@ -110,7 +111,7 @@ func (m *messenger) Handle(ctx context.Context, conn *aries.Client, f aries.Fram
 		m.changeRoster(ctx, user, f.Tag, fields, reply)
 		return
 	case "SEND", "BRDC":
-		code = m.send(ctx, user, fields)
+		code, refused = m.send(ctx, user, fields)
 	case "GINV":
 		code = m.sendInvite(ctx, user, fields)
 	case "GRSP":
@@ -130,6 +131,9 @@ func (m *messenger) Handle(ctx context.Context, conn *aries.Client, f aries.Fram
 		return
 	}
 	conn.Send(aries.Reply(f.Tag+code, reply))
+	if len(refused) > 0 {
+		m.notifyRefused(user, refused)
+	}
 }
 
 // signIn accepts the lobby key of a player who is signed in to the lobby.
@@ -504,20 +508,43 @@ func (m *messenger) notifyRoster(to, about, change, attr string) {
 	}
 }
 
-// send stores a message for each recipient and delivers it to those online.
-func (m *messenger) send(ctx context.Context, user *friendClient, f map[string]string) string {
+// notifyRefused tells the sender about a block. The disc has no text for it: SENDfull says the
+// inbox is full and any other error says the service may be down. NOREPLY makes the sender
+// the disc's own "EA Admin" contact (0x4e60a8, 0x307a68).
+func (m *messenger) notifyRefused(user *friendClient, names []string) {
+	stamp := strconv.FormatInt(time.Now().Unix(), 10)
+	for _, name := range names {
+		user.conn.Send(aries.Reply("RECV", map[string]string{
+			"USER": "EA_ADMIN", "TYPE": "C", "NOREPLY": "1", "TIME": stamp, "SECS": stamp,
+			"BODY": `"Your message to ` + name + ` was not delivered. One of you has blocked the other."`,
+		}))
+	}
+}
+
+// send stores a message for each recipient and delivers it to those online. It also returns
+// the recipients that a block keeps the message from.
+func (m *messenger) send(ctx context.Context, user *friendClient, f map[string]string) (code string, refused []string) {
 	body, kind := f["BODY"], f["TYPE"]
 	if kind == "" {
 		kind = "C"
 	}
 	names := strings.Split(f["USER"], ",")
 	if body == "" || !wireText(body, maxMessage) || !wireText(kind, 8) || len(names) > maxRecipients {
-		return "fail"
+		return "fail", nil
 	}
 	sent := 0
 	for _, field := range names {
-		other, found := m.contact(ctx, user, field)
+		other, found := m.find(ctx, user, field)
 		if !found {
+			continue
+		}
+		allowed, err := m.store.CanContact(ctx, user.name, other)
+		if err != nil {
+			m.failed("contact", err)
+			continue
+		}
+		if !allowed {
+			refused = append(refused, other)
 			continue
 		}
 		mail, queued, err := m.store.QueueMail(ctx, gameKey, storage.Mail{From: user.name, To: other, Kind: kind, Body: body})
@@ -527,7 +554,7 @@ func (m *messenger) send(ctx context.Context, user *friendClient, f map[string]s
 		}
 		if !queued {
 			if len(names) == 1 {
-				return "full"
+				return "full", nil
 			}
 			continue
 		}
@@ -536,10 +563,10 @@ func (m *messenger) send(ctx context.Context, user *friendClient, f map[string]s
 			m.deliver(to, mail)
 		}
 	}
-	if sent == 0 {
-		return "user"
+	if sent == 0 && len(refused) == 0 {
+		return "user", nil
 	}
-	return ""
+	return "", refused
 }
 
 func (m *messenger) deliver(to *friendClient, mail storage.Mail) {

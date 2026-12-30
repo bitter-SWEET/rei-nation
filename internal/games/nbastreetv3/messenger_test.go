@@ -373,10 +373,19 @@ func TestBlockedPlayerCannotReachBlocker(t *testing.T) {
 	host.send("RADD", map[string]string{"ID": "1", "USER": "Visitor", "LIST": "I"})
 	quiet(host, "RADD", map[string]string{"FUSR": "Visitor"})
 	quiet(guest, "RNOT", map[string]string{"CHNG": "D"})
-	for _, try := range []string{"RADM", "SEND", "GINV"} {
+	for _, try := range []string{"RADM", "GINV"} {
 		guest.send(try, map[string]string{"ID": "1", "USER": "Hoster", "BODY": "hi"})
 		quiet(guest, try+"user", map[string]string{"ID": "1"})
 	}
+	// The disc has no error text for a block, so a notice from its admin contact explains it.
+	guest.send("SEND", map[string]string{"ID": "2", "USER": "Hoster", "TYPE": "C", "BODY": "hi"})
+	quiet(guest, "SEND", map[string]string{"ID": "2"})
+	quiet(guest, "RECV", map[string]string{"USER": "EA_ADMIN", "NOREPLY": "1",
+		"BODY": `"Your message to Hoster was not delivered. One of you has blocked the other."`})
+	guest.send("USCH", map[string]string{"ID": "3", "USER": "Nobody"})
+	quiet(guest, "USCH", nil)
+	host.send("USCH", map[string]string{"ID": "3", "USER": "Nobody"})
+	quiet(host, "USCH", nil) // The blocked message never reached the blocker.
 }
 
 func TestGameInvites(t *testing.T) {
