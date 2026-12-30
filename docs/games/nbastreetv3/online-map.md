@@ -342,8 +342,8 @@ The disc stores `LKEY` only when the player selects a persona (`0x350c40`), not 
 reconnects after a match. The key is therefore the same at every sign-in until the account's
 password changes. It is an HMAC of the persona ID with the stored password hash, and works only
 while the persona is in the lobby. In PCSX2, after a server restart during a match, both discs first
-reopened the Messenger socket without `AUTH`. One later sent `AUTH` with its old key, which the
-server refused when keys were still random. The new key is covered by automated tests only.
+reopened the Messenger socket without `AUTH`, which the server closed after 30 seconds. About 76
+seconds after the lobby sign-in both sent `AUTH` with their old key and Messenger worked again.
 
 | Command | Use |
 | --- | --- |
