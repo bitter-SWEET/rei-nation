@@ -1,0 +1,13 @@
+gametitle=NBA Street V3 (USA) SLUS-21126
+comment=Stops the network call queue from replaying old replies, which crashes or freezes the game at match start.
+// The queue pump at 0x4d2cd0 checks for work before it takes the lock. This checks again after it.
+patch=1,EE,004D2D30,word,8E114DA0
+patch=1,EE,004D2D3C,word,8E074DD8
+patch=1,EE,004D2D40,word,8E024DD4
+patch=1,EE,004D2D44,word,10E20008
+patch=1,EE,004D2D48,word,00071140
+patch=1,EE,004D2D4C,word,8E044D94
+patch=1,EE,004D2D50,word,00513021
+patch=1,EE,004D2D54,word,00444821
+patch=1,EE,004D2D58,word,8CCE001C
+patch=1,EE,004D2D5C,word,8D22001C

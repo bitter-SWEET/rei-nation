@@ -1,0 +1,461 @@
+package nbastreetv3
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dead-game-entrepreneurs/rei-nation/internal/protocol/aries"
+	"github.com/dead-game-entrepreneurs/rei-nation/internal/service/presence"
+	"github.com/dead-game-entrepreneurs/rei-nation/internal/storage"
+	"github.com/dead-game-entrepreneurs/rei-nation/internal/title"
+)
+
+// testSocial is the store's friends, blocks and mail. Its fields are guarded by testStore.mu.
+type testSocial struct {
+	friends map[[2]string]bool // Inviter and invited, true once accepted.
+	blocked map[[2]string]bool
+	mail    []storage.Mail
+}
+
+func (s *testStore) FindPersona(ctx context.Context, name string) (string, bool, error) {
+	p, ok, err := s.PersonaByName(ctx, name)
+	return p.Name, ok, err
+}
+
+func (s *testStore) SearchPersonas(_ context.Context, prefix string, limit int) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var names []string
+	for key, p := range s.personas {
+		if strings.HasPrefix(key, strings.ToLower(prefix)) {
+			names = append(names, p.Name)
+		}
+	}
+	slices.Sort(names)
+	return names[:min(limit, len(names))], nil
+}
+
+func (s *testStore) Roster(_ context.Context, name, _ string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var names []string
+	for pair := range s.social.blocked {
+		if pair[0] == name {
+			names = append(names, pair[1])
+		}
+	}
+	return names, nil
+}
+
+func (s *testStore) AddBuddy(context.Context, string, string, string, string) (storage.Mail, bool, error) {
+	panic("the disc asks before adding a friend")
+}
+
+func (s *testStore) ChangeBuddy(_ context.Context, self, other, op string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if op == "unblock" {
+		delete(s.social.blocked, [2]string{self, other})
+		return true, nil
+	}
+	delete(s.social.friends, [2]string{self, other})
+	delete(s.social.friends, [2]string{other, self})
+	if op == "block" {
+		s.social.blocked[[2]string{self, other}] = true
+	}
+	return true, nil
+}
+
+func (s *testStore) CanContact(_ context.Context, a, b string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.social.blocked[[2]string{a, b}] && !s.social.blocked[[2]string{b, a}], nil
+}
+
+func (s *testStore) QueueMail(_ context.Context, _ string, m storage.Mail) (storage.Mail, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m.ID, m.Sent = int64(len(s.social.mail))+1, time.Unix(1_700_000_000, 0)
+	s.social.mail = append(s.social.mail, m)
+	return m, true, nil
+}
+
+func (s *testStore) Mailbox(_ context.Context, _, name string) ([]storage.Mail, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []storage.Mail
+	for _, m := range s.social.mail {
+		if m.To == name {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+func (s *testStore) AckMail(_ context.Context, _, _ string, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.social.mail[id-1].Delivered = true
+	return nil
+}
+
+func (s *testStore) Friends(_ context.Context, name string) ([]storage.Friend, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []storage.Friend
+	for pair, accepted := range s.social.friends {
+		f := storage.Friend{Name: pair[1], State: storage.FriendOutgoing}
+		if pair[1] == name {
+			f = storage.Friend{Name: pair[0], State: storage.FriendIncoming}
+		} else if pair[0] != name {
+			continue
+		}
+		if accepted {
+			f.State = storage.FriendAccepted
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}
+
+func (s *testStore) FriendState(ctx context.Context, self, other string) (storage.FriendState, error) {
+	friends, err := s.Friends(ctx, self)
+	for _, f := range friends {
+		if f.Name == other {
+			return f.State, err
+		}
+	}
+	return 0, err
+}
+
+func (s *testStore) AcceptedFriends(context.Context, string) ([]storage.Persona, error) {
+	panic("not used by this title")
+}
+
+func (s *testStore) RequestFriend(_ context.Context, self, other string) (storage.FriendState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.social.blocked[[2]string{other, self}] {
+		return 0, storage.ErrFriendUnavailable
+	}
+	if _, asked := s.social.friends[[2]string{other, self}]; asked {
+		s.social.friends[[2]string{other, self}] = true
+		return storage.FriendAccepted, nil
+	}
+	s.social.friends[[2]string{self, other}] = false
+	return storage.FriendOutgoing, nil
+}
+
+func (s *testStore) AnswerFriend(_ context.Context, self, requester string, accept bool) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pair := [2]string{requester, self}
+	if accepted, asked := s.social.friends[pair]; !asked || accepted {
+		return false, nil
+	}
+	if s.social.friends[pair] = true; !accept {
+		delete(s.social.friends, pair)
+	}
+	return true, nil
+}
+
+// startMessenger returns the addresses of a lobby and its Messenger.
+func startMessenger(t *testing.T) (lobbyAddr, friendsAddr string) {
+	t.Helper()
+	return startMessengerWith(t, messengerOptions)
+}
+
+func startMessengerWith(t *testing.T, opts aries.ServeOptions) (lobbyAddr, friendsAddr string) {
+	t.Helper()
+	return startMessengerShared(t, opts, nil)
+}
+
+func startMessengerShared(t *testing.T, opts aries.ServeOptions, hub *presence.Hub) (lobbyAddr, friendsAddr string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	listen := func() net.Listener {
+		ln, err := net.Listen("tcp4", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ln
+	}
+	ln, buddy := listen(), listen()
+	store := newTestStore()
+	store.social = testSocial{friends: make(map[[2]string]bool), blocked: make(map[[2]string]bool)}
+	h := Definition().New(title.Env{
+		PublicIP: netip.MustParseAddr("127.0.0.1"), Info: Definition().Info, Store: store,
+		AuxTCP: map[uint16]net.Listener{messengerPort: buddy}, Presence: hub, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}).(*lobby)
+	done := make(chan error, 3)
+	go func() { done <- aries.Serve(ctx, ln, h) }()
+	go func() { done <- aries.ServeWithOptions(ctx, buddy, h.friends, opts) }()
+	go func() { done <- hub.Follow(gameKey, h.friends.remotePresence)(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		for range 3 {
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	return ln.Addr().String(), buddy.Addr().String()
+}
+
+// quiet returns the next frame that is not a Messenger keepalive.
+func quiet(c testClient, tag string, fields map[string]string) map[string]string {
+	c.t.Helper()
+	for {
+		if f := c.expect("", nil); f.Tag != "PING" {
+			name := strings.TrimRight(f.Tag+string(f.Code[:]), "\x00")
+			got := f.Fields()
+			for k, v := range fields {
+				if got[k] != v {
+					c.t.Fatalf("%s %s=%q, want %q", name, k, got[k], v)
+				}
+			}
+			if name != tag {
+				c.t.Fatalf("got %s %v, want %s", name, got, tag)
+			}
+			return got
+		}
+	}
+}
+
+// openMessenger signs a new account in to the lobby and to Messenger, as the disc does.
+func openMessenger(t *testing.T, lobby, friends, account, persona string) testClient {
+	t.Helper()
+	c := signIn(t, lobby, account, persona)
+	c.send("pers", map[string]string{"PERS": persona})
+	return joinMessenger(t, friends, until(c, "pers").Fields()["LKEY"])
+}
+
+func joinMessenger(t *testing.T, friends, key string) testClient {
+	t.Helper()
+	m := dial(t, friends)
+	m.send("AUTH", map[string]string{"PROD": "NBASTREET3", "VERS": "1", "PRES": "x", "USER": "x/NBASTREET3", "LKEY": key})
+	quiet(m, "AUTH", map[string]string{"TITL": messengerTitle})
+	m.send("PSET", map[string]string{"SHOW": "CHAT", "PROD": "Lobby"})
+	quiet(m, "PSET", nil)
+	return m
+}
+
+func loadRosters(c testClient) (friends []map[string]string) {
+	c.t.Helper()
+	c.send("RGET", map[string]string{"ID": "1", "LIST": "B", "PRES": "Y", "PEND": "Y"})
+	for range atoiDefault(quiet(c, "RGET", map[string]string{"ID": "1"})["SIZE"], 0) {
+		friends = append(friends, quiet(c, "ROST", map[string]string{"ID": "1"}))
+	}
+	for _, f := range friends {
+		if f["ATTR"] == "" {
+			quiet(c, "PGET", map[string]string{"USER": f["USER"]})
+		}
+	}
+	c.send("RGET", map[string]string{"ID": "2", "LIST": "I"})
+	quiet(c, "RGET", map[string]string{"ID": "2", "SIZE": "0"})
+	return friends
+}
+
+func TestMessengerNeedsLobbyKey(t *testing.T) {
+	t.Parallel()
+	lobby, friends := startMessenger(t)
+	c := signIn(t, lobby, "host", "Hoster")
+	c.send("news", map[string]string{"NAME": "7"})
+	conf := until(c, "news").Fields()
+	if conf["BUDDY_SERVER"] != "127.0.0.1" || conf["BUDDY_PORT"] != "21003" {
+		t.Errorf("config = %v", conf)
+	}
+	m := dial(t, friends)
+	m.send("RGET", map[string]string{"ID": "1"})
+	quiet(m, "RGETauth", nil)
+	for _, key := range []string{"", "00", strings.Repeat("0", 64)} {
+		m.send("AUTH", map[string]string{"USER": "Hoster", "LKEY": key})
+		quiet(m, "AUTHauth", nil)
+	}
+	c.send("pers", map[string]string{"PERS": "Hoster"})
+	key := until(c, "pers").Fields()["LKEY"]
+	m.send("AUTH", map[string]string{"USER": "Hoster", "PASS": key[:40]})
+	quiet(m, "AUTH", nil)
+	// A second sign-in replaces the first.
+	joinMessenger(t, friends, key)
+	for {
+		if _, err := m.read(); err != nil {
+			break
+		}
+	}
+}
+
+// During a match the disc is silent on this socket and does not sign in again after it.
+func TestMessengerKeepsSilentPlayer(t *testing.T) {
+	t.Parallel()
+	if messengerOptions.IdleTimeout >= 0 {
+		t.Error("a match can outlast the idle limit")
+	}
+	opts := messengerOptions
+	opts.AuthTimeout = 2 * time.Second
+	lobby, friends := startMessengerWith(t, opts)
+	player := openMessenger(t, lobby, friends, "host", "Hoster")
+	stranger := dial(t, friends)
+	for {
+		if _, err := stranger.read(); err != nil {
+			break // Closed at the sign-in limit, which has now passed for the player too.
+		}
+	}
+	time.Sleep(500 * time.Millisecond)
+	loadRosters(player)
+}
+
+func TestFriendRequestMessageAndPresence(t *testing.T) {
+	t.Parallel()
+	lobby, addr := startMessenger(t)
+	host := openMessenger(t, lobby, addr, "host", "Hoster")
+	guest := openMessenger(t, lobby, addr, "guest", "Visitor")
+	loadRosters(host)
+	loadRosters(guest)
+
+	host.send("USCH", map[string]string{"ID": "3", "USER": "vis*", "MAXR": "20"})
+	quiet(host, "USCH", map[string]string{"ID": "3", "SIZE": "1"})
+	quiet(host, "USER", map[string]string{"ID": "3", "USER": "Visitor"})
+
+	host.send("RADM", map[string]string{"ID": "1", "USER": "visitor", "PRES": "Y"})
+	quiet(host, "RADM", map[string]string{"ID": "1", "FUSR": "Visitor"})
+	quiet(guest, "RNOT", map[string]string{"USER": "Hoster", "CHNG": "A", "ATTR": "R"})
+	if got := loadRosters(guest); len(got) != 1 || got[0]["ATTR"] != "R" {
+		t.Errorf("received request lists as %v", got)
+	}
+	if got := loadRosters(host); len(got) != 1 || got[0]["ATTR"] != "S" {
+		t.Errorf("sent request lists as %v", got)
+	}
+	guest.send("RRSP", map[string]string{"ID": "6", "USER": "Hoster", "ANSW": "Y", "PRES": "Y"})
+	quiet(guest, "RNOT", map[string]string{"USER": "Hoster", "CHNG": "A", "ATTR": ""})
+	quiet(guest, "PGET", map[string]string{"USER": "Hoster", "SHOW": "CHAT"})
+	quiet(guest, "RRSP", map[string]string{"ID": "6"})
+	quiet(host, "RNOT", map[string]string{"USER": "Visitor", "CHNG": "A", "ATTR": ""})
+	quiet(host, "PGET", map[string]string{"USER": "Visitor", "SHOW": "CHAT", "PROD": "Lobby", "TITL": messengerTitle})
+
+	guest.send("SEND", map[string]string{"ID": "2", "USER": "Hoster/NBASTREET3", "TYPE": "C", "BODY": "run it back"})
+	quiet(guest, "SEND", map[string]string{"ID": "2"})
+	quiet(host, "RECV", map[string]string{"USER": "Visitor", "TYPE": "C", "BODY": "run it back", "TIME": "1700000000"})
+
+	host.c.Close()
+	quiet(guest, "PGET", map[string]string{"USER": "Hoster", "SHOW": "DISC"})
+	guest.send("SEND", map[string]string{"ID": "2", "USER": "Hoster", "BODY": "where are you"})
+	quiet(guest, "SEND", nil)
+	// The message waits for the next sign-in and comes after both rosters, once.
+	host = openMessenger(t, lobby, addr, "host2", "Another")
+	host.send("SEND", map[string]string{"ID": "2", "USER": "Nobody", "BODY": "hello"})
+	quiet(host, "SENDuser", map[string]string{"ID": "2"})
+	host.c.Close()
+	back := signBackIn(t, lobby, "host", "Hoster")
+	back.send("pers", map[string]string{"PERS": "Hoster"})
+	host = joinMessenger(t, addr, until(back, "pers").Fields()["LKEY"])
+	loadRosters(host)
+	quiet(host, "RECV", map[string]string{"BODY": "where are you"})
+	quiet(guest, "PGET", map[string]string{"USER": "Hoster", "SHOW": "CHAT"})
+
+	guest.send("RDEL", map[string]string{"ID": "5", "USER": "Hoster", "LIST": "B"})
+	quiet(guest, "RDEL", map[string]string{"ID": "5"})
+	quiet(host, "RNOT", map[string]string{"USER": "Visitor", "CHNG": "D"})
+}
+
+func TestBlockedPlayerCannotReachBlocker(t *testing.T) {
+	t.Parallel()
+	lobby, addr := startMessenger(t)
+	host := openMessenger(t, lobby, addr, "host", "Hoster")
+	guest := openMessenger(t, lobby, addr, "guest", "Visitor")
+	host.send("RADD", map[string]string{"ID": "1", "USER": "Visitor", "LIST": "I"})
+	quiet(host, "RADD", map[string]string{"FUSR": "Visitor"})
+	quiet(guest, "RNOT", map[string]string{"CHNG": "D"})
+	for _, try := range []string{"RADM", "SEND", "GINV"} {
+		guest.send(try, map[string]string{"ID": "1", "USER": "Hoster", "BODY": "hi"})
+		quiet(guest, try+"user", map[string]string{"ID": "1"})
+	}
+}
+
+func TestGameInvites(t *testing.T) {
+	t.Parallel()
+	lobby, addr := startMessenger(t)
+	host := openMessenger(t, lobby, addr, "host", "Hoster")
+	guest := openMessenger(t, lobby, addr, "guest", "Visitor")
+	ask := map[string]string{"ID": "8", "USER": "Visitor", "TITL": messengerTitle, "SESS": "3"}
+	host.send("GINV", ask)
+	quiet(host, "GINV", map[string]string{"ID": "8"})
+	// The guest does not know the host yet, so its roster gets the name first.
+	quiet(guest, "ROST", map[string]string{"ID": "0", "USER": "Hoster"})
+	quiet(guest, "PGET", map[string]string{"USER": "Hoster"})
+	quiet(guest, "GNOT", map[string]string{"TYPE": "I", "HOST": "Hoster", "SESS": "3"})
+	guest.send("GRSP", map[string]string{"ID": "7", "USER": "Hoster", "ANSW": "N"})
+	quiet(guest, "GRSP", map[string]string{"ID": "7"})
+	quiet(host, "GNOT", map[string]string{"TYPE": "D", "USER": "Visitor"})
+
+	host.send("GINV", ask)
+	quiet(host, "GINV", nil)
+	quiet(guest, "GNOT", map[string]string{"TYPE": "I"})
+	host.send("GRVK", map[string]string{"ID": "7", "USER": "Visitor"})
+	quiet(host, "GRVK", map[string]string{"ID": "7"})
+	quiet(guest, "GNOT", map[string]string{"TYPE": "R", "HOST": "Hoster"})
+	guest.send("GRSP", map[string]string{"ID": "7", "USER": "Hoster", "ANSW": "Y"})
+	quiet(guest, "GRSPuser", nil)
+
+	host.send("GINV", ask)
+	quiet(host, "GINV", nil)
+	quiet(guest, "GNOT", map[string]string{"TYPE": "I"})
+	guest.send("GRSP", map[string]string{"ID": "7", "USER": "Hoster", "ANSW": "Y"})
+	quiet(guest, "GRSP", nil)
+	quiet(host, "GNOT", map[string]string{"TYPE": "A", "USER": "Visitor"})
+
+	// An open invite is declined when the invited player disconnects.
+	host.send("GINV", ask)
+	quiet(host, "GINV", nil)
+	guest.c.Close()
+	quiet(host, "GNOT", map[string]string{"TYPE": "D", "USER": "Visitor"})
+	host.send("GINV", ask)
+	quiet(host, "GINVuser", nil)
+}
+
+func TestBlockingFriendRequest(t *testing.T) {
+	t.Parallel()
+	lobby, addr := startMessenger(t)
+	host := openMessenger(t, lobby, addr, "host", "Hoster")
+	guest := openMessenger(t, lobby, addr, "guest", "Visitor")
+	host.send("RADM", map[string]string{"ID": "1", "USER": "Visitor"})
+	quiet(host, "RADM", nil)
+	quiet(guest, "RNOT", map[string]string{"USER": "Hoster", "ATTR": requestReceived})
+	guest.send("RRSP", map[string]string{"ID": "6", "USER": "Hoster", "ANSW": "B"})
+	quiet(guest, "RNOT", map[string]string{"USER": "Hoster", "CHNG": "A", "ATTR": ""})
+	quiet(guest, "RRSP", map[string]string{"ID": "6"})
+	quiet(host, "RNOT", map[string]string{"USER": "Visitor", "CHNG": "D"})
+}
+
+func TestMessengerSharesPresenceWithOtherTitles(t *testing.T) {
+	hub := presence.New()
+	lobby, friends := startMessengerShared(t, messengerOptions, hub)
+	host := openMessenger(t, lobby, friends, "host", "Hoster")
+	guest := openMessenger(t, lobby, friends, "guest", "Visitor")
+	host.send("RADM", map[string]string{"ID": "1", "USER": "Visitor"})
+	quiet(host, "RADM", nil)
+	quiet(guest, "RNOT", map[string]string{"USER": "Hoster"})
+	guest.send("RRSP", map[string]string{"ID": "2", "USER": "Hoster", "ANSW": "Y"})
+	quiet(host, "RNOT", map[string]string{"USER": "Visitor"})
+	quiet(host, "PGET", map[string]string{"USER": "Visitor", "SHOW": "CHAT"})
+	if s, ok := hub.Elsewhere("gera", "Visitor"); !ok || s.Title != gameKey || s.Fields["PROD"] != "Lobby" {
+		t.Fatalf("shared presence = %+v, %v", s, ok)
+	}
+	// The friend moves to another title, then leaves it.
+	guest.c.Close()
+	quiet(host, "PGET", map[string]string{"USER": "Visitor", "SHOW": "DISC"})
+	hub.Set("gera", "Visitor", map[string]string{"SHOW": "CHAT", "TITL": "GoldenEye"})
+	quiet(host, "PGET", map[string]string{"USER": "Visitor", "SHOW": "CHAT", "TITL": "GoldenEye"})
+	hub.Set("gera", "Visitor", nil)
+	quiet(host, "PGET", map[string]string{"USER": "Visitor", "SHOW": "DISC"})
+	hub.Set("gera", "Stranger", map[string]string{"SHOW": "CHAT"})
+	host.send("EPGT", map[string]string{"ID": "3"})
+	quiet(host, "EPGT", nil)
+}

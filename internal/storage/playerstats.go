@@ -86,12 +86,12 @@ func (p *Postgres) PersonaStats(ctx context.Context, title string, persona int64
 // TopStats returns up to count entries for key starting at the 1-based rank
 // position first, each with the extra keys.
 func (p *Postgres) TopStats(ctx context.Context, title, key string, first, count int, extra []string) ([]StatRow, error) {
-	// The inner column is v so ORDER BY sorts the number, not the text output.
+	// Order by r: v::text is also named v in the output, so ORDER BY v would sort text.
 	rows, err := p.pool.Query(ctx, `SELECT persona_id, name, v::text, text, r FROM (
 			SELECT s.persona_id, op.name, s.value v, s.text, rank() OVER (ORDER BY s.value DESC) r
 			FROM eanation.player_stats s JOIN eanation.personas op ON op.id=s.persona_id AND op.deleted_at IS NULL
 			WHERE s.title=$1 AND s.stat_key=$2) ranked
-		ORDER BY v DESC, persona_id OFFSET $3 LIMIT $4`, title, key, first-1, count)
+		ORDER BY r, persona_id OFFSET $3 LIMIT $4`, title, key, first-1, count)
 	if err != nil {
 		return nil, err
 	}

@@ -166,6 +166,17 @@ func TestPlayerStats(t *testing.T) {
 	require.Equal(t, "1.0000", board[0].Extra[0].Value)
 	require.Equal(t, "0.0000", board[1].Extra[0].Value)
 
+	// 13 comes before 6, although "6" sorts higher as text.
+	for i, value := range []string{"6", "13"} {
+		require.NoError(t, p.UpdateStats(ctx, title, ps[i].ID, []storage.StatUpdate{{Key: "dunks", Value: value, Add: true}}))
+	}
+	board, err = p.TopStats(ctx, title, "dunks", 1, 5, nil)
+	require.NoError(t, err)
+	require.Len(t, board, 2)
+	require.Equal(t, "13.0000", board[0].Value)
+	require.EqualValues(t, 1, board[0].Rank)
+	require.EqualValues(t, 2, board[1].Rank)
+
 	// Stats stay per title.
 	_, values, err = p.PersonaStats(ctx, "other-"+suffix, ps[0].ID, []string{"kills"})
 	require.NoError(t, err)

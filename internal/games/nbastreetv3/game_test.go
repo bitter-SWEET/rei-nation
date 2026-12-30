@@ -1,0 +1,722 @@
+package nbastreetv3
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/dead-game-entrepreneurs/rei-nation/internal/protocol/aries"
+	"github.com/dead-game-entrepreneurs/rei-nation/internal/protocol/ssl2/ssl2test"
+	"github.com/dead-game-entrepreneurs/rei-nation/internal/storage"
+	"github.com/dead-game-entrepreneurs/rei-nation/internal/title"
+)
+
+// Synthetic SSC2 encoding of "pass" from the upstream codec test.
+const testPassword = "~Kbx&4f|xq>a[zLz0Z%7F%25Rs9[He@ydyVb"
+
+type testStore struct {
+	mu       sync.Mutex
+	accounts map[string]storage.Account
+	personas map[string]testPersona
+	texts    map[string]string
+	numbers  map[string]int
+	social   testSocial
+}
+
+type testPersona struct {
+	owner int64
+	storage.Persona
+}
+
+func newTestStore() *testStore {
+	return &testStore{accounts: make(map[string]storage.Account), personas: make(map[string]testPersona),
+		texts: make(map[string]string), numbers: make(map[string]int)}
+}
+
+func (s *testStore) CreateAccount(_ context.Context, a storage.Account) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := strings.ToLower(a.Name)
+	if _, exists := s.accounts[key]; exists {
+		return storage.ErrConflict
+	}
+	a.ID = int64(len(s.accounts)) + 1
+	s.accounts[key] = a
+	return nil
+}
+
+func (s *testStore) Account(_ context.Context, name string) (storage.Account, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.accounts[strings.ToLower(name)]
+	return a, ok, nil
+}
+
+func (s *testStore) CreatePersona(_ context.Context, account int64, name string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.personas[strings.ToLower(name)]; exists {
+		return storage.ErrConflict
+	}
+	s.personas[strings.ToLower(name)] = testPersona{owner: account, Persona: storage.Persona{ID: int64(len(s.personas)) + 1, Name: name}}
+	return nil
+}
+
+func (s *testStore) Personas(_ context.Context, account int64) ([]storage.Persona, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []storage.Persona
+	for _, persona := range s.personas {
+		if persona.owner == account {
+			out = append(out, persona.Persona)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (s *testStore) UpdateStats(_ context.Context, title string, persona int64, updates []storage.StatUpdate) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, u := range updates {
+		key := title + "/" + strconv.FormatInt(persona, 10) + "/" + u.Key
+		if u.Text != nil {
+			s.texts[key] = *u.Text
+		}
+		n, err := strconv.Atoi(u.Value)
+		if err != nil {
+			return err
+		}
+		if u.Add {
+			n += s.numbers[key]
+		}
+		s.numbers[key] = n
+	}
+	return nil
+}
+
+func (s *testStore) PersonaStats(_ context.Context, title string, persona int64, keys []string) (string, []storage.StatValue, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	values := make([]storage.StatValue, len(keys))
+	for i, k := range keys {
+		key := title + "/" + strconv.FormatInt(persona, 10) + "/" + k
+		values[i] = storage.StatValue{Key: k, Value: strconv.Itoa(s.numbers[key]) + ".0000", Text: s.texts[key]}
+		for _, row := range s.board(title, k) {
+			if row.PersonaID == persona {
+				values[i].Rank = row.Rank
+			}
+		}
+	}
+	return "", values, nil
+}
+
+func (s *testStore) TopStats(_ context.Context, title, key string, first, count int, extra []string) ([]storage.StatRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows := s.board(title, key)
+	rows = rows[min(first-1, len(rows)):min(first-1+count, len(rows))]
+	for i := range rows {
+		for _, k := range extra {
+			n := s.numbers[title+"/"+strconv.FormatInt(rows[i].PersonaID, 10)+"/"+k]
+			rows[i].Extra = append(rows[i].Extra, storage.StatValue{Key: k, Value: strconv.Itoa(n) + ".0000"})
+		}
+	}
+	return rows, nil
+}
+
+// board sorts everyone with the stat as Postgres does. It is called with mu.
+func (s *testStore) board(title, key string) []storage.StatRow {
+	var rows []storage.StatRow
+	for _, p := range s.personas {
+		if n, ok := s.numbers[title+"/"+strconv.FormatInt(p.ID, 10)+"/"+key]; ok {
+			rows = append(rows, storage.StatRow{PersonaID: p.ID, Name: p.Name,
+				StatValue: storage.StatValue{Key: key, Value: strconv.Itoa(n) + ".0000"}})
+		}
+	}
+	number := func(r storage.StatRow) int { return atoiDefault(wholeNumber(r.Value), 0) }
+	sort.Slice(rows, func(i, j int) bool {
+		if a, b := number(rows[i]), number(rows[j]); a != b {
+			return a > b
+		}
+		return rows[i].PersonaID < rows[j].PersonaID
+	})
+	for i := range rows {
+		rows[i].Rank = int64(i + 1)
+		if i > 0 && rows[i].Value == rows[i-1].Value {
+			rows[i].Rank = rows[i-1].Rank
+		}
+	}
+	return rows
+}
+
+func (s *testStore) PersonaByName(_ context.Context, name string) (storage.Persona, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p, ok := s.personas[strings.ToLower(name)]
+	return p.Persona, ok, nil
+}
+
+type testClient struct {
+	t *testing.T
+	c net.Conn
+}
+
+func startLobby(t *testing.T) string {
+	t.Helper()
+	addr, _ := startLobbyRuntime(t)
+	return addr
+}
+
+func startLobbyRuntime(t *testing.T) (string, *lobby) {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	h := Definition().New(title.Env{
+		PublicIP: netip.MustParseAddr("127.0.0.1"), Info: Definition().Info, Store: newTestStore(),
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	done := make(chan error, 1)
+	go func() { done <- aries.Serve(ctx, ln, h) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	return ln.Addr().String(), h.(*lobby)
+}
+
+func dial(t *testing.T, addr string) testClient {
+	c, err := net.DialTimeout("tcp4", addr, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return testClient{t, c}
+}
+
+func (c testClient) send(tag string, f map[string]string) {
+	c.t.Helper()
+	c.sendFrame(aries.Reply(tag, f))
+}
+
+func (c testClient) sendFrame(f aries.Frame) {
+	c.t.Helper()
+	c.c.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	if err := f.Write(c.c); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+// read skips the server's ~png heartbeat, which bcrypt under -race can outlast.
+func (c testClient) read() (aries.Frame, error) {
+	c.c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		f, err := aries.Read(c.c)
+		if err != nil || f.Tag != "~png" {
+			return f, err
+		}
+	}
+}
+
+// expect returns the next frame and fails unless it is tag with the given fields.
+// An empty tag accepts any command.
+func (c testClient) expect(tag string, fields map[string]string) aries.Frame {
+	c.t.Helper()
+	f, err := c.read()
+	if err != nil {
+		c.t.Fatalf("waiting for %s: %v", tag, err)
+	}
+	name := f.Tag
+	if f.Code != [4]byte{} {
+		name += string(f.Code[:])
+	}
+	if tag != "" && name != tag {
+		c.t.Fatalf("got %s, want %s", name, tag)
+	}
+	got := f.Fields()
+	for k, v := range fields {
+		if got[k] != v {
+			c.t.Fatalf("%s %s=%q, want %q", tag, k, got[k], v)
+		}
+	}
+	return f
+}
+
+func TestStartupMatchesRetailOrder(t *testing.T) {
+	c := dial(t, startLobby(t))
+	c.send("@tic", map[string]string{"TIC": "RC4+MD5-V2"})
+	c.expect("@tic", nil)
+	c.send("@dir", map[string]string{"PROD": "NBASTREET PS2", "VERS": "1"})
+	c.expect("@dir", map[string]string{"ADDR": "127.0.0.1", "PORT": "21000"})
+	c.send("addr", map[string]string{"ADDR": "192.0.2.5", "PORT": "3658"})
+	c.expect("addr", nil)
+	c.send("skey", map[string]string{"SKEY": "$0123"})
+	c.expect("skey", map[string]string{"SKEY": "$" + aries.SSC2Key})
+
+	// LobbyApi caches the new7 body as its config record (0x4d6d98).
+	c.send("news", map[string]string{"NAME": "7"})
+	conf := c.expect("newsnew7", map[string]string{"TSTT": "30", "KEYPT": "20"})
+	if strings.Contains(conf.Body, "BUDDY_SERVER") {
+		t.Fatal("advertised Messenger without a Messenger service")
+	}
+}
+
+func TestAccountPersonaAndLobbyEntry(t *testing.T) {
+	addr := startLobby(t)
+	c := dial(t, addr)
+	c.send("pers", map[string]string{"PERS": "Baller"})
+	c.expect("persmaut", nil)
+
+	c.send("acct", map[string]string{"NAME": "hooper", "PASS": testPassword, "MAIL": "hooper@example.test"})
+	c.expect("acct", nil)
+	c.send("acct", map[string]string{"NAME": "Hooper", "PASS": testPassword})
+	c.expect("acctdupl", nil)
+	c.send("auth", map[string]string{"NAME": "hooper", "PASS": "~x"})
+	c.expect("authpass", nil)
+	c.send("auth", map[string]string{"NAME": "hooper", "PASS": testPassword, "MAC": "$00-00-00-00-00-00"})
+	c.expect("auth", map[string]string{"NAME": "hooper", "PERSONAS": "", "TOS": "1"})
+
+	c.send("cper", map[string]string{"PERS": "x"})
+	c.expect("cperiper", nil)
+	c.send("cper", map[string]string{"PERS": "Big Man"})
+	c.expect("cper", nil)
+	c.send("auth", map[string]string{"NAME": "hooper", "PASS": testPassword})
+	c.expect("auth", map[string]string{"PERSONAS": "\"Big Man\""})
+
+	c.send("pers", map[string]string{"PERS": "\"Big Man\""})
+	pers := c.expect("pers", map[string]string{"PERS": "Big Man", "IDLE": "100000"})
+	if len(pers.Fields()["LKEY"]) != 64 {
+		t.Fatal("persona selection returned no lobby key")
+	}
+	c.sendFrame(aries.Frame{Tag: "sele", Body: "ROOMS=1 MYGAME=1 USERS=1 GAMES=1 ASYNC=1"})
+	c.expect("sele", map[string]string{})
+	for i, r := range defaultRooms {
+		c.expect("+rom", map[string]string{"I": strconv.Itoa(i + 1), "N": r.name, "D": r.court})
+	}
+
+	// The lobby loads its own profile and saved settings right after pers.
+	c.send("gpro", map[string]string{"PERS": "\"big man\""})
+	if f := c.expect("gpro", map[string]string{"PERS": "Big Man", "STAT": hexList(make([]int, statSlots))}); strings.Contains(f.Body, "BVER") {
+		t.Fatal("new persona already has a baller")
+	}
+	c.send("gpro", map[string]string{"PERS": "Nobody"})
+	c.expect("gproimst", nil)
+	c.sendFrame(aries.Frame{Tag: "usld"})
+	if f := c.expect("usld", nil); f.Body != "" {
+		t.Fatalf("new persona loaded settings %q", f.Body)
+	}
+	c.sendFrame(aries.Frame{Tag: "ussv", Body: "CTRL=2"})
+	c.expect("ussv", nil)
+	c.sendFrame(aries.Frame{Tag: "usld"})
+	if f := c.expect("usld", nil); f.Body != "CTRL=2" {
+		t.Fatalf("usld returned %q after ussv", f.Body)
+	}
+
+	// The game asks for a baller when gpro returns none, then reads it back.
+	c.send("gbal", nil)
+	c.expect("gbalimst", nil)
+	baller := "BVER=3\nRECIPE=$0a0b\nBDATA=%22Big%20Man%22\nBLOCK=!abc~\nATTR0=5"
+	c.sendFrame(aries.Frame{Tag: "cbal", Body: baller + "\nJUNK=1"})
+	if f := c.expect("cbal", map[string]string{"BVER": "3", "BLOCK": "!abc~"}); strings.Contains(f.Body, "JUNK") {
+		t.Fatal("cbal echoed a field that is not part of the baller")
+	}
+	c.send("gbal", nil)
+	if f := c.expect("gbal", nil); f.Body != baller {
+		t.Fatalf("gbal returned %q", f.Body)
+	}
+	c.send("gpro", map[string]string{"PERS": "Big Man"})
+	c.expect("gpro", map[string]string{"RECIPE": "$0a0b", "ATTR0": "5"})
+	c.send("uatr", map[string]string{"HWFLAG": "1", "HWMASK": "1"})
+	c.expect("uatr", nil)
+
+	// A second sign-in to the same persona replaces the first socket.
+	d := dial(t, addr)
+	d.send("auth", map[string]string{"NAME": "hooper", "PASS": testPassword})
+	d.expect("auth", nil)
+	d.send("pers", map[string]string{"PERS": "Big Man"})
+	d.expect("pers", map[string]string{"PERS": "Big Man"})
+	if f, err := c.read(); err == nil {
+		t.Fatalf("replaced lobby socket stayed open: %s %q", f.Tag, f.Body)
+	}
+}
+
+func TestSeleBeforePersonaListsNothing(t *testing.T) {
+	c := dial(t, startLobby(t))
+	c.sendFrame(aries.Frame{Tag: "sele", Body: "ROOMS=1"})
+	c.expect("sele", nil)
+	c.send("onln", nil)
+	c.expect("onln", nil)
+	c.send("news", map[string]string{"NAME": "1"})
+	if news := c.expect("newsnew1", nil); !strings.Contains(news.Body, "NBA Street V3") {
+		t.Fatal("online news missing")
+	}
+}
+
+// The secure server entry and the plain lobby share one listener implementation.
+func TestLobbyAcceptsPlainAndSSL(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := Definition()
+	h := def.New(title.Env{
+		PublicIP: netip.MustParseAddr("127.0.0.1"), Info: Definition().Info, Store: newTestStore(),
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- def.Serve(ctx, ln, h) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+
+	plain := dial(t, ln.Addr().String())
+	plain.send("@tic", nil)
+	plain.expect("@tic", nil)
+
+	raw := dial(t, ln.Addr().String())
+	raw.c.SetDeadline(time.Now().Add(5 * time.Second))
+	secure, err := ssl2test.Dial(raw.c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw.c.SetDeadline(time.Time{})
+	c := testClient{t, secure}
+	c.send("@tic", map[string]string{"TIC": "RC4+MD5-V2"})
+	c.expect("@tic", nil)
+	c.send("@dir", nil)
+	c.expect("@dir", map[string]string{"PORT": "21000"})
+}
+
+// The create-account flow shows the TOS_URL document before it sends acct.
+func TestConfigPointsMenusAtWebDocuments(t *testing.T) {
+	web, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer web.Close()
+	l := Definition().New(title.Env{
+		PublicIP: netip.MustParseAddr("192.0.2.10"), Info: Definition().Info, Store: newTestStore(),
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), AuxTCP: map[uint16]net.Listener{webPort: web},
+	}).(*lobby)
+	if got := l.configSettings()["TOS_URL"]; got != "http://192.0.2.10:21080/tos.txt" {
+		t.Fatalf("TOS_URL = %q", got)
+	}
+	rec := httptest.NewRecorder()
+	l.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/tos.txt", nil))
+	if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Body.String(), "%{ CMD=news\nTITLE=Terms of Service\n%}\n") {
+		t.Fatalf("TOS document: %d %q", rec.Code, rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	l.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/other", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown document returned %d", rec.Code)
+	}
+}
+
+func signIn(t *testing.T, addr, account, persona string) testClient {
+	c := dial(t, addr)
+	c.send("addr", map[string]string{"ADDR": "10.0.0." + strconv.Itoa(len(persona)), "PORT": "3658"})
+	c.expect("addr", nil)
+	c.send("acct", map[string]string{"NAME": account, "PASS": testPassword})
+	c.expect("acct", nil)
+	c.send("auth", map[string]string{"NAME": account, "PASS": testPassword})
+	c.expect("auth", nil)
+	c.send("cper", map[string]string{"PERS": persona})
+	c.expect("cper", nil)
+	c.send("pers", map[string]string{"PERS": persona})
+	c.expect("pers", nil)
+	return c
+}
+
+func TestTwoPlayersRoomAndGame(t *testing.T) {
+	addr := startLobby(t)
+	host := signIn(t, addr, "host", "Hoster")
+	guest := signIn(t, addr, "guest", "Visitor")
+
+	host.send("move", map[string]string{"IDENT": "1"})
+	host.expect("move", map[string]string{"NAME": defaultRooms[0].name, "COUNT": "1"})
+	host.expect("+rom", map[string]string{"I": "1", "T": "1"})
+	guest.expect("+rom", map[string]string{"I": "1", "T": "1"})
+	host.expect("+who", map[string]string{"N": "Hoster", "RI": "1"})
+	host.expect("+usr", map[string]string{"N": "Hoster", "R": "1"})
+	guest.send("move", map[string]string{"NAME": defaultRooms[0].name})
+	guest.expect("move", map[string]string{"COUNT": "2"})
+	host.expect("+rom", map[string]string{"T": "2"})
+	guest.expect("+rom", map[string]string{"T": "2"})
+	for _, c := range []testClient{host, guest} {
+		listed := map[string]bool{}
+		self := map[testClient]string{host: "Hoster", guest: "Visitor"}[c]
+		for range 3 {
+			f := c.expect("", nil)
+			switch f.Tag {
+			case "+who":
+				if f.Fields()["N"] != self {
+					t.Fatalf("+who for %q", f.Fields()["N"])
+				}
+			case "+usr":
+				listed[f.Fields()["N"]] = true
+			default:
+				t.Fatalf("unexpected %s", f.Tag)
+			}
+		}
+		if !listed["Hoster"] || !listed["Visitor"] {
+			t.Fatalf("room list = %v", listed)
+		}
+	}
+
+	host.send("gcre", map[string]string{"NAME": "Run It", "PARAMS": "1,2,3", "MINSIZE": "2", "MAXSIZE": "2",
+		"USERPARAMS": "PG", "USERFLAGS": "0", "CUSTFLAGS": "1", "SYSFLAGS": "262144", "ROOM": "1"})
+	host.expect("gcre", map[string]string{"IDENT": "1", "HOST": "Hoster", "SELF": "Hoster", "COUNT": "1",
+		"OPPO0": "Hoster", "LADDR0": "10.0.0.6", "OPPARAM0": "PG", "ROOM": "1", "SYSFLAGS": "262144"})
+	// The host's challenge lobby stays on LOADING until this arrives.
+	host.expect("+mgm", map[string]string{"IDENT": "1", "NAME": "Run It", "SELF": "Hoster", "COUNT": "1"})
+	host.expect("+gam", map[string]string{"IDENT": "1", "NAME": "Run It"})
+	host.expect("+agm", map[string]string{"IDENT": "1", "NAME": "Run It"})
+	guest.expect("+gam", map[string]string{"IDENT": "1", "COUNT": "1", "ROOM": "1"})
+	guest.expect("+agm", map[string]string{"IDENT": "1", "COUNT": "1", "ROOM": "1"})
+
+	guest.send("gsea", map[string]string{"START": "0", "COUNT": "50", "ASYNC": "1"})
+	guest.expect("gsea", map[string]string{"COUNT": "1"})
+	guest.expect("+gam", map[string]string{"IDENT": "1", "PARAMS": "1,2,3"})
+	guest.send("gjoi", map[string]string{"IDENT": "1", "USERPARAMS": "C"})
+	guest.expect("gjoi", map[string]string{"COUNT": "2", "SELF": "Visitor", "OPPO1": "Visitor", "ADDR1": "127.0.0.1"})
+	host.expect("+mgm", map[string]string{"COUNT": "2", "SELF": "Hoster", "OPPARAM1": "C"})
+	guest.expect("+mgm", map[string]string{"COUNT": "2", "SELF": "Visitor", "NAME": "Run It"})
+	host.expect("+gam", map[string]string{"COUNT": "2"})
+	host.expect("+agm", map[string]string{"COUNT": "2"})
+	guest.expect("+gam", map[string]string{"COUNT": "2"})
+	guest.expect("+agm", map[string]string{"COUNT": "2"})
+
+	// Room chat reaches everyone in the room, and PRIV commands reach one player.
+	host.send("mesg", map[string]string{"TEXT": "\"good game\"", "ATTR": "N"})
+	host.expect("mesg", nil)
+	for _, c := range []testClient{host, guest} {
+		c.expect("+msg", map[string]string{"N": "Hoster", "T": "\"good game\"", "F": "N"})
+	}
+	guest.send("mesg", map[string]string{"PRIV": "Hoster", "TEXT": "requesthome", "ATTR": "N3"})
+	guest.expect("mesg", nil)
+	host.expect("+msg", map[string]string{"N": "Visitor", "T": "requesthome", "F": "NP3"})
+	guest.send("mesg", map[string]string{"PRIV": "Nobody", "TEXT": "hi"})
+	guest.expect("mesgimst", nil)
+
+	guest.send("gsta", nil)
+	guest.expect("gstaugam", nil)
+	// A joiner may change its own flags, and the host hears about it once.
+	guest.send("gset", map[string]string{"NAME": "Hoster-game", "USERFLAGS": "256"})
+	guest.expect("gset", map[string]string{"IDENT": "1", "OPFLAG1": "256"})
+	host.expect("+mgm", map[string]string{"IDENT": "1", "OPFLAG1": "256"})
+	guest.send("gset", map[string]string{"NAME": "Hoster-game", "USERFLAGS": "256"})
+	guest.expect("gset", map[string]string{"IDENT": "1", "OPFLAG1": "256"})
+
+	// Nothing may follow +ses, so the list update comes first.
+	host.send("gsta", nil)
+	host.expect("+gam", map[string]string{"IDENT": "1", "NAME": ""})
+	host.expect("+agm", map[string]string{"IDENT": "1", "NAME": ""})
+	guest.expect("+gam", map[string]string{"IDENT": "1", "NAME": ""})
+	guest.expect("+agm", map[string]string{"IDENT": "1", "NAME": ""})
+	host.expect("gsta", map[string]string{"IDENT": "1"})
+	host.expect("+ses", map[string]string{"SELF": "Hoster", "OPPO1": "Visitor", "COUNT": "2"})
+	guest.expect("+ses", map[string]string{"SELF": "Visitor", "OPPO0": "Hoster"})
+
+	// The host leaving closes the game for the guest.
+	host.send("glea", nil)
+	host.expect("glea", map[string]string{"IDENT": "1"})
+	guest.expect("+mgm", map[string]string{"IDENT": "1", "NAME": ""})
+	guest.send("gsea", nil)
+	guest.expect("gsea", map[string]string{"COUNT": "0"})
+
+	guest.send("user", map[string]string{"PERS": "hoster"})
+	guest.expect("user", map[string]string{"PERS": "Hoster", "N": "Hoster"})
+	guest.send("user", map[string]string{"PERS": "Nobody"})
+	guest.expect("userimst", nil)
+	guest.sendFrame(aries.Frame{Tag: "ccrt", Body: "COURT=%22Park%22\nCVER=2\nCLOCK=!x\nCOST=0"})
+	guest.expect("ccrt", nil)
+	guest.send("gpro", map[string]string{"PERS": "Visitor"})
+	guest.expect("gpro", map[string]string{"COURT": "%22Park%22", "CVER": "2"})
+	host.send("gcrt", map[string]string{"PERS": "Visitor"})
+	host.expect("gcrt", map[string]string{"COURT": "%22Park%22", "CVER": "2", "CLOCK": "!x"})
+	host.send("gcrt", map[string]string{"PERS": "Nobody"})
+	host.expect("gcrtimst", nil)
+}
+
+// View Challenges inside a court is filled by +agm, not by a gsea search.
+func TestCourtListsItsOwnGames(t *testing.T) {
+	addr := startLobby(t)
+	host := signIn(t, addr, "host", "Hoster")
+	guest := signIn(t, addr, "guest", "Visitor")
+	enter := func(c testClient, room string) map[string]string {
+		c.send("move", map[string]string{"IDENT": room})
+		c.expect("move", map[string]string{"IDENT": room})
+		return c.expect("", nil).Fields()
+	}
+	enter(host, "2")
+	host.send("gcre", map[string]string{"NAME": "Run It", "MINSIZE": "2", "MAXSIZE": "2", "ROOM": "2"})
+	for host.expect("", nil).Tag != "+agm" {
+	}
+	for guest.expect("", nil).Tag != "+gam" {
+	}
+	if f := enter(guest, "3"); f["NAME"] != "" {
+		t.Fatalf("another court listed game %q", f["NAME"])
+	}
+	for guest.expect("", nil).Tag != "+usr" {
+	}
+	guest.send("move", map[string]string{"IDENT": "2"})
+	for {
+		if f := guest.expect("", nil); f.Tag == "move" {
+			break
+		}
+	}
+	guest.expect("+agm", map[string]string{"IDENT": "1", "NAME": "Run It", "HOST": "Hoster", "ROOM": "2"})
+}
+
+// Only the player who made a court can remove someone from it.
+func TestCourtCreatorRemovesPlayer(t *testing.T) {
+	addr := startLobby(t)
+	host := signIn(t, addr, "host", "Hoster")
+	guest := signIn(t, addr, "guest", "Visitor")
+	host.send("room", map[string]string{"NAME": "@Harlem.Hoster", "DESC": "25"})
+	until(host, "room")
+	guest.send("move", map[string]string{"NAME": "@Harlem.Hoster"})
+	until(guest, "move")
+	kick := func(c testClient, name string) string {
+		c.send("kick", map[string]string{"PERS": name})
+		for {
+			if f := c.expect("", nil); f.Tag == "kick" {
+				return strings.TrimRight(string(f.Code[:]), "\x00")
+			}
+		}
+	}
+	if code := kick(guest, "Hoster"); code != "auth" {
+		t.Fatalf("a visitor's kick answered %q", code)
+	}
+	if code := kick(host, "Nobody"); code != "uusr" {
+		t.Fatalf("kicking a stranger answered %q", code)
+	}
+	if code := kick(host, "Visitor"); code != "" {
+		t.Fatalf("kick answered %q", code)
+	}
+	for {
+		if f := until(guest, "+who").Fields(); f["RI"] == "0" {
+			if f["RM"] != "" || f["N"] != "Visitor" {
+				t.Fatalf("removed player got %v", f)
+			}
+			break
+		}
+	}
+	if code := kick(host, "Visitor"); code != "uusr" {
+		t.Fatalf("a second kick answered %q", code)
+	}
+	// A listed court has no creator.
+	for _, c := range []testClient{host, guest} {
+		c.send("move", map[string]string{"IDENT": "2"})
+		until(c, "move")
+	}
+	if code := kick(host, "Visitor"); code != "auth" {
+		t.Fatalf("a kick from a listed court answered %q", code)
+	}
+}
+
+// Best Match asks for one kind of game. Play Now takes only NBA Challenges.
+func TestQuickGameJoinsRequestedKind(t *testing.T) {
+	addr := startLobby(t)
+	hosts := []struct{ account, persona, name, kind string }{
+		{"host1", "Hoster", "World", ",,,,,,14,14"},
+		{"host2", "Hoster2", "NBA", ",1,,,,,14,14"},
+		{"host3", "Hoster33", "Dunks", "1,2,,,1d,14,14,,3"},
+	}
+	for _, h := range hosts {
+		c := signIn(t, addr, h.account, h.persona)
+		c.send("gcre", map[string]string{"NAME": h.name, "MINSIZE": "2", "MAXSIZE": "2",
+			"PARAMS": h.persona + ",,,,,,-1,-1,-1,-1,-1,-1,,2,1,1,1,1," + h.kind + "\n"})
+		for c.expect("", nil).Tag != "gcre" {
+		}
+	}
+	guest := signIn(t, addr, "guest", "Visitor")
+	quick := func(f map[string]string) aries.Frame {
+		guest.send("gqwk", f)
+		for {
+			if r := guest.expect("", nil); strings.HasPrefix(r.Tag, "gqwk") {
+				return r
+			}
+		}
+	}
+	for _, tc := range []struct{ gameType, mode, want string }{{"1", "2", "Dunks"}, {"0", "1", "NBA"}, {"0", "0", "World"}} {
+		if f := quick(map[string]string{"OPTIMATCH": "1", "GAMETYPE": tc.gameType, "GAMEMODE": tc.mode}).Fields(); f["NAME"] != tc.want {
+			t.Fatalf("type %s mode %s joined %q, want %q", tc.gameType, tc.mode, f["NAME"], tc.want)
+		}
+		guest.send("glea", nil)
+		for guest.expect("", nil).Tag != "glea" {
+		}
+	}
+	if r := quick(map[string]string{"OPTIMATCH": "1", "GAMETYPE": "0", "GAMEMODE": "2"}); r.Fields()["NAME"] != "" {
+		t.Fatalf("no Exhibition is open, but joined %q", r.Fields()["NAME"])
+	}
+	if f := quick(map[string]string{"SIZE": "2", "OPTIMATCH": "0"}).Fields(); f["NAME"] != "NBA" {
+		t.Fatalf("Play Now joined %q, want the NBA Challenge", f["NAME"])
+	}
+	if r := quick(map[string]string{"SIZE": "2", "OPTIMATCH": "0"}); r.Fields()["NAME"] != "" {
+		t.Fatalf("no NBA Challenge has a free slot, but Play Now joined %q", r.Fields()["NAME"])
+	}
+}
+
+// Each client closes its lobby socket to enter the match, often seconds before the other.
+func TestEnteringMatchKeepsOtherPlayerInGame(t *testing.T) {
+	for _, first := range []string{"host", "guest"} {
+		t.Run(first, func(t *testing.T) {
+			addr := startLobby(t)
+			host := signIn(t, addr, "host", "Hoster")
+			guest := signIn(t, addr, "guest", "Visitor")
+			until := func(c testClient, tag string) {
+				for c.expect("", nil).Tag != tag {
+				}
+			}
+			host.send("gcre", map[string]string{"NAME": "Run It", "MINSIZE": "2", "MAXSIZE": "2"})
+			until(host, "+gam")
+			guest.send("gqwk", map[string]string{"OPTIMATCH": "1"})
+			until(guest, "gqwk")
+			host.send("gsta", nil)
+			until(host, "+ses")
+			until(guest, "+ses")
+			leaver, stayer := host, guest
+			if first == "guest" {
+				leaver, stayer = guest, host
+			}
+			leaver.c.Close()
+			// The user reply loses the lobby fields once the server has handled the close.
+			name := map[string]string{"host": "Hoster", "guest": "Visitor"}[first]
+			for online := true; online; {
+				stayer.send("user", map[string]string{"PERS": name})
+				f := stayer.expect("", nil)
+				for ; f.Tag != "user"; f = stayer.expect("", nil) {
+					if f.Tag == "+mgm" {
+						t.Fatal("the other player's match was cancelled")
+					}
+				}
+				_, online = f.Fields()["N"]
+			}
+			stayer.send("glea", nil)
+			stayer.expect("glea", map[string]string{"IDENT": "1"})
+			stayer.send("gsea", nil)
+			stayer.expect("gsea", map[string]string{"COUNT": "0"})
+		})
+	}
+}
