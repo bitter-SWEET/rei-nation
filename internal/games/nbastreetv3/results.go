@@ -98,6 +98,7 @@ type playerResult struct {
 
 type matchResult struct {
 	mode     int
+	contest  bool
 	finished bool
 	players  [2]playerResult // In startedMatch order.
 }
@@ -199,6 +200,7 @@ func parseReport(m *startedMatch, f map[string]string) (matchResult, bool) {
 	if r.mode < 0 || r.mode >= len(recordKeys) {
 		return r, false
 	}
+	r.contest = atoiDefault(f["GAMETYPE"], 0) == dunkContest
 	var seen [2]bool
 	for n := range r.players {
 		suffix := strconv.Itoa(n)
@@ -215,7 +217,7 @@ func parseReport(m *startedMatch, f map[string]string) (matchResult, bool) {
 		seen[i] = true
 		r.players[i].score = score
 		r.players[i].left = atoiDefault(f["DISC"+suffix], 0)
-		if atoiDefault(f["GAMETYPE"], 0) == dunkContest {
+		if r.contest {
 			continue // Its fields count other things than the stats screen shows.
 		}
 		for _, s := range playerStats {
@@ -253,7 +255,7 @@ func (l *lobby) saveResult(ctx context.Context, m *startedMatch, r matchResult, 
 	for i, id := range m.ids {
 		l.refreshRecord(ctx, m.names[i], id)
 	}
-	l.env.Log.Info("result saved", "mode", r.mode, "finished", r.finished,
+	l.env.Log.Info("result saved", "mode", r.mode, "contest", r.contest, "finished", r.finished,
 		"forfeit", r.outcome(0) == forfeited || r.outcome(1) == forfeited,
 		"start_time_matches", sameStart, "score", fmt.Sprintf("%d-%d", r.players[0].score, r.players[1].score))
 }
@@ -269,8 +271,12 @@ func (l *lobby) storeResult(ctx context.Context, m *startedMatch, r matchResult)
 			return false
 		}
 	}
+	mode := r.mode
+	if r.contest {
+		mode = exhibition // The manual and guide call every contest "strictly for fun".
+	}
 	for i, player := range r.players {
-		keys, o := recordKeys[r.mode], r.outcome(i)
+		keys, o := recordKeys[mode], r.outcome(i)
 		// The zeros put a player without a win on the rankings too.
 		counts := map[string]int{"games": 1, keys.win: 0, keys.loss: 0, keys.disconnect: 0}
 		switch o {
@@ -284,7 +290,7 @@ func (l *lobby) storeResult(ctx context.Context, m *startedMatch, r matchResult)
 			counts[keys.disconnect] = 1
 		}
 		updates := matchUpdates(saved[i], counts, player.stats)
-		if r.mode == worldChallenge {
+		if mode == worldChallenge {
 			rep := repAfter(saved[i][repKey], saved[1-i][repKey], o)
 			updates = append(updates, setNumber(repKey, rep),
 				setNumber(balanceKey, saved[i][balanceKey]+points(o)))

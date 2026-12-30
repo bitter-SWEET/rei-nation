@@ -132,6 +132,8 @@ func TestMatchReportOutcomes(t *testing.T) {
 			"1,64,0,0,0,0,0,0,0,0,0,0,1,0,0", "1,64,0,0,0,0,0,0,0,0,0,1,0,0,0"},
 		"exhibition dunk contest": {map[string]string{"GAMEMODE": "2", "GAMETYPE": "1", "WINSCORE": "", "STEALS0": "", "STEALS1": ""},
 			"1,64,0,0,0,0,0,0,1,0,0,0,0,0,0", "1,64,0,0,0,0,0,0,0,1,0,0,0,0,0"},
+		"World Challenge dunk contest": {map[string]string{"GAMETYPE": "1", "WINSCORE": "", "STEALS0": "", "STEALS1": ""},
+			"1,64,0,0,0,0,0,0,1,0,0,0,0,0,0", "1,64,0,0,0,0,0,0,0,1,0,0,0,0,0"},
 		"disconnect": {map[string]string{"SCORE0": "12", "SCORE1": "9", "DISC1": "1"},
 			"1,64,0,0,0,0,0,0,0,0,0,0,0,0,0", "1,64,0,0,0,1,0,0,0,0,0,0,0,0,0"},
 		"quit while ahead": {map[string]string{"SCORE0": "12", "SCORE1": "9", "DISC0": "2"},

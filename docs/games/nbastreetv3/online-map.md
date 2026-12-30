@@ -381,11 +381,22 @@ court when a result is saved.
 
 The adapter's own choices: a match counts as a win or loss only when a score reaches
 `WINSCORE`, or with no disconnect flags when the report has no `WINSCORE`. Any other
-match adds one game, and a disconnect for the flagged player. `STAT` has no dunk contest
-slots, so a contest counts in the record of its `GAMEMODE`.
+match adds one game, and a disconnect for the flagged player.
+
+`STAT` has no dunk contest slots. A contest always counts in the Exhibition record, also when
+its `GAMEMODE` is World Challenge, because EA's manual and guide say that contests are "strictly
+for fun". The guide adds "no rankings or points".
 
 Quitting is different. The disc warns that it "will result as a loss and may have an effect
 on your reputation", so the player who quits gets a loss and a forfeit, and the other a win.
+The [PS2 manual](https://archive.org/stream/ps2_NBA_Street_V3_USA/NBA_Street_V3_USA_djvu.txt)
+charges "a loss and a disconnect for exiting a ranked game before it is finished". The disc marks
+the two apart, with 2 for a quit and 1 for a lost connection, and `STAT` has a slot for each, so
+the adapter keeps them apart too.
+
+A lost connection is not a loss. For network problems the disc's own message says that the
+results "will be discarded" and that a player "may not be penalized with a Disconnect or a
+Forfeit". The cost is that pulling the cable avoids a loss, though it shows as a disconnect.
 
 ### Pausing
 
@@ -404,18 +415,20 @@ A pause ends by itself after 30 seconds (`0x2eb878`).
 The disc only stores and shows these online, and the server adds them up. Its loading tips
 describe retail's rules: "World Challenge games affect your Reputation", "In World Challenge you
 earn Reputation to increase your standings on the Leaderboards" and "World Challenge games earn
-you Points whether you win or lose, but wins are worth more". So only World Challenge counts,
-including its dunk contests, and a loss pays less than a win. How much retail gave is unknown,
-so the amounts below are ours.
+you Points whether you win or lose, but wins are worth more". The manual says to "build a rep,
+and earn street points in World Challenge Mode playing 3-on-3", and the
+[official guide](https://archive.org/stream/nba-street-v-3-guide/NBA_Street_V3_Guide_djvu.txt)
+agrees. So only a 3 on 3 World Challenge counts, and a loss pays less than a win. The quotes from
+both come from scanned text. No source gives retail's online amounts, so the ones below are ours.
 
 | Rule | Our amount | Based on |
 | --- | --- | --- |
-| Rep of a new baller | 100 | Ours alone. With the disc's default of 0, a win against another new baller would gain nothing. |
+| Rep of a new baller | 100 | The formula below divides one player's Rep by the other's. From 0, a win against another new baller gains nothing. From 1, a player with 50 Rep who loses to a new baller falls back to 1. From 100, that costs 2. The manual says that an offline baller starts with "next to none", but the online value is a server setting. |
 | Rep for a win | 8 × opponent's Rep ÷ own Rep | The disc's offline rule (`0x2be3e0`), rounded up, at most 100. Two equal players: +8. |
 | Rep for a loss or forfeit | −4 × own Rep ÷ opponent's Rep | The same rule. Two equal players: −4. Rep stays between 1 and 9999. |
-| Street Points for a win | 500 | The disc's offline event table (`XDBEVENT.ADF`), where column 60 looks like the prize: 250 is the most common, then 500. A pair of shoes costs 750. |
+| Street Points for a win | 500 | The disc's offline event table (`XDBEVENT.ADF`), where column 60 looks like the prize: 250 is the most common, then 500. The guide's event list has prizes in the same range. A pair of shoes costs 750. |
 | Street Points for a loss | 100 | The smallest amount in that column. A forfeit pays nothing. |
-| Lost connection | No change | Ours alone. The report can't tell a pulled cable from a bad network. |
+| Lost connection | No change | The disc's "will be discarded" message above. |
 
 Rep is `STAT` slot 2, and the client sends the host's back as `OPPARAM0`, which picks the
 computer teammates and difficulty. Street Points are slot 15 (`0x209248`), spent in
