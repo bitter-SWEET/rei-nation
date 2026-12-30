@@ -20,7 +20,8 @@ var webDocuments = map[string]string{
 		"Use a password you do not use anywhere else. Be respectful to other players."),
 	"/privacy.txt": offerPage("Privacy", "The server stores your account name, a hashed password, "+
 		"your e-mail address if you give one, and your personas."),
-	"/faq.txt":  offerPage("FAQ", "This server is a work in progress. Some online modes are not available yet."),
+	"/faq.txt": offerPage("FAQ", "World Challenge changes your Rep and pays Street Points. "+
+		"Quitting a game counts as a loss. You can pause 3 times per game, but only while you have the ball."),
 	"/news.txt": "Welcome back to NBA Street V3!",
 }
 

@@ -15,7 +15,8 @@ commands, and `+ses` carries one numbered set of fields per player.
 "Two PCSX2" means two PCSX2 copies in Sockets mode on one PC, both with the
 [patch](#crash-or-freeze-at-match-start). These were tested on the current server layout:
 sign-in, records, new ballers and personas, World Challenge games, the contest on court 41,
-court passwords, chat, Messenger messages, leaderboards and Player Feedback. The rest was
+court passwords, chat, Messenger messages, leaderboards, Player Feedback, Edit Account, removing
+a player, pausing, quitting, lost connections, Rep and Street Points. The rest was
 tested on the same adapter before it moved there.
 
 | Feature | Status |
@@ -23,7 +24,7 @@ tested on the same adapter before it moved there.
 | Accounts, personas, ballers, court creator, news pages | ✅ PCSX2 |
 | Courts, chat, challenges, View Challenges, Best Match, Play Now | ✅ two PCSX2 |
 | World Challenge, NBA Challenge, Exhibition | ✅ two PCSX2: full games, result saved once, both players back in the lobby |
-| Dunk contest | ✅ two PCSX2: World Challenge contests on courts 29 and 49, an Exhibition contest on court 41 |
+| Dunk contest | ✅ two PCSX2: World Challenge contests, which count as Exhibition, and an Exhibition contest |
 | Records, stats screens, leaderboards | ✅ two PCSX2 |
 | Pausing a match | ✅ two PCSX2, with the ball and after Resume from either player |
 | Forfeits, Rep and Street Points | ✅ two PCSX2. The amounts are our own, see [Rep and Street Points](#rep-and-street-points) |
