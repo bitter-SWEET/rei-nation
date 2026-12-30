@@ -26,7 +26,7 @@ tested on the same adapter before it moved there.
 | Dunk contest | ✅ two PCSX2: World Challenge contests on courts 29 and 49, an Exhibition contest on court 41 |
 | Records, stats screens, leaderboards | ✅ two PCSX2 |
 | Pausing a match | ✅ two PCSX2, with the ball and after Resume from either player |
-| Forfeits, Rep and Street Points | 🧪 automated tests. The amounts are our own, see [Rep and Street Points](#rep-and-street-points) |
+| Forfeits, Rep and Street Points | ✅ two PCSX2. The amounts are our own, see [Rep and Street Points](#rep-and-street-points) |
 | Messenger: requests, blocks, messages, challenges | ✅ two PCSX2. 🧪 Voice chat invites |
 | Court passwords, Player Feedback | ✅ two PCSX2 |
 | Removing a player from a court | ✅ two PCSX2, with the patch only, see [Boot from room](#boot-from-room). The disc never offers it on its own |
