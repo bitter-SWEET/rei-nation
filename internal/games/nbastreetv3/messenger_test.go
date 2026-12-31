@@ -676,6 +676,54 @@ func TestMailWaitsForAWorkingMailbox(t *testing.T) {
 	quiet(guest, "RECV", map[string]string{"BODY": "run it back"})
 }
 
+// lostStore can't look anyone up.
+type lostStore struct{ messengerStore }
+
+func (lostStore) PersonaByName(context.Context, string) (storage.Persona, bool, error) {
+	return storage.Persona{}, false, errors.New("connection lost")
+}
+
+// TSFP allows a comma in a name, and the disc separates recipients with one.
+func TestMessageToANameWithAComma(t *testing.T) {
+	t.Parallel()
+	lobby, addr, l := startMessengerRuntime(t, messengerOptions, nil)
+	store := l.env.Store.(*testStore)
+	host := openMessenger(t, lobby, addr, "host", "Hoster")
+	for _, name := range []string{"Ann", "Bob", "Ann,Bob"} {
+		require.NoError(t, store.CreatePersona(context.Background(), 99, name))
+	}
+	received := func() (to []string) {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		for _, m := range store.social.mail {
+			to = append(to, m.To)
+		}
+		store.social.mail = nil
+		return to
+	}
+	for _, c := range []struct {
+		user string
+		want []string
+	}{
+		{"Ann,Bob", []string{"Ann,Bob"}},
+		{"ann,bob/NBASTREET3", []string{"Ann,Bob"}},
+		{"Ann,Hoster,Bob", []string{"Ann", "Bob"}},
+		{"Ann/NBASTREET3,Bob", []string{"Ann", "Bob"}},
+		{"Ann@x,Bob", []string{"Ann", "Bob"}},
+	} {
+		host.send("SEND", map[string]string{"ID": "2", "USER": c.user, "BODY": "run it back"})
+		quiet(host, "SEND", nil)
+		require.Equal(t, c.want, received(), c.user)
+	}
+	m := l.friends
+	m.mu.Lock()
+	m.store = lostStore{m.store}
+	m.mu.Unlock()
+	host.send("SEND", map[string]string{"ID": "2", "USER": "Ann,Bob", "BODY": "run it back"})
+	quiet(host, "SENDfail", nil)
+	require.Empty(t, received())
+}
+
 // The lobby's private messages follow the same blocks, except between players in one game.
 func TestBlockedPlayerCannotChallenge(t *testing.T) {
 	t.Parallel()

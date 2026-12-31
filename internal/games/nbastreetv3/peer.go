@@ -49,6 +49,7 @@ type peer struct {
 
 type peerLink struct {
 	kind    string // "match" or "voice".
+	names   [2]string
 	tag     string
 	ip      [2]netip.Addr
 	end     [2]netip.AddrPort
@@ -71,21 +72,25 @@ func newPeerRelay(publicIP netip.Addr, socket *net.UDPConn, mode string, log *sl
 	return r
 }
 
-// admit opens the match and voice links of every pair of players, or none if there is no
-// room. The client names them "#first&second" and "%first&second" in game order (0x2ec320, 0x2ec710).
+// admit opens the match and voice links of every pair of players, or none if the relay
+// can't carry them all. The client names them "#first&second" and "%first&second" in game order (0x2ec320, 0x2ec710).
 func (r *peerRelay) admit(players ...peer) bool {
 	expires := time.Now().Add(peerIdle)
 	links := make(map[string]*peerLink)
 	for i, a := range players {
 		for _, b := range players[i+1:] {
-			pair := strings.ToLower(a.persona + "&" + b.persona)
+			names := [2]string{strings.ToLower(a.persona), strings.ToLower(b.persona)}
+			pair := names[0] + "&" + names[1]
 			for prefix, kind := range map[string]string{"#": "match", "%": "voice"} {
-				links[prefix+pair] = &peerLink{kind: kind, ip: [2]netip.Addr{a.ip, b.ip}, expires: expires}
+				links[prefix+pair] = &peerLink{kind: kind, names: names, ip: [2]netip.Addr{a.ip, b.ip}, expires: expires}
 			}
 		}
 	}
 	if r.direct != nil {
 		return r.admitDirect(links)
+	}
+	if len(players) > 2 {
+		return false // A console sends to all partners from one port, so the relay can't tell them apart.
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -93,8 +98,10 @@ func (r *peerRelay) admit(players ...peer) bool {
 	for key, link := range r.links {
 		if time.Now().After(link.expires) {
 			r.drop(key, link)
-		} else if links[key] == nil {
+		} else if next := links[key]; next == nil {
 			total++
+		} else if next.names != link.names {
+			return false // "a&b" with "c" has the key of "a" with "b&c", and its match is still running.
 		}
 	}
 	if total > maxPeerLinks {

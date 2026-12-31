@@ -183,7 +183,7 @@ func (l *lobby) joinRoom(p *player, r *room, tag string) {
 func (l *lobby) kick(p *player, f map[string]string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	target := l.online[strings.ToLower(nameValue(f["PERS"]))]
+	target := l.online[strings.ToLower(personaValue(f["PERS"]))]
 	switch {
 	case !l.isOnline(p):
 		p.client.Send(aries.Reply("kickmaut", nil))
@@ -239,7 +239,7 @@ func (l *lobby) playerInfo(p *player) map[string]string {
 
 // lookupUser answers user PERS=..., which the menus send when viewing a player.
 func (l *lobby) lookupUser(ctx context.Context, p *player, f map[string]string) {
-	name := nameValue(f["PERS"])
+	name := personaValue(f["PERS"])
 	l.mu.Lock()
 	if found := l.online[strings.ToLower(name)]; found != nil {
 		info := l.playerInfo(found)

@@ -209,7 +209,7 @@ func parseReport(m *startedMatch, f map[string]string) (matchResult, bool) {
 	for n := range r.players {
 		suffix := strconv.Itoa(n)
 		i := 0
-		if name := nameValue(f["NAME"+suffix]); strings.EqualFold(name, m.names[1]) {
+		if name := personaValue(f["NAME"+suffix]); strings.EqualFold(name, m.names[1]) {
 			i = 1
 		} else if !strings.EqualFold(name, m.names[0]) {
 			return r, false

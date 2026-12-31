@@ -168,12 +168,38 @@ func TestFullRelayTakesNoPartOfAGame(t *testing.T) {
 		require.True(t, r.admit(peer{"Hoster" + strconv.Itoa(i), ip}, peer{"Visitor", ip}))
 	}
 	three := []peer{{"One", ip}, {"Two", ip}, {"Three", ip}}
-	require.False(t, r.admit(three...))
-	require.Len(t, r.links, maxPeerLinks-4)
 	require.True(t, r.admit(three[:2]...))
 	require.True(t, r.admit(three[1:]...))
 	require.True(t, r.admit(three[:2]...), "a rematch needs no more room")
 	require.False(t, r.admit(three[0], three[2]))
+	require.Len(t, r.links, maxPeerLinks)
+}
+
+// Every console sends from one port, so the relay can't tell a third player's packets apart.
+func TestRelayCarriesTwoPlayers(t *testing.T) {
+	ip := netip.MustParseAddr("203.0.113.9")
+	three := []peer{{"One", ip}, {"Two", ip}, {"Three", ip}}
+	r, socket, _ := startRelay(t)
+	require.False(t, r.admit(three...))
+	require.Empty(t, r.links)
+	direct := newPeerRelay(netip.MustParseAddr("127.0.0.1"), socket, "off", r.log)
+	require.True(t, direct.admit(three...))
+}
+
+// Other titles allow & in a name, which also separates the two names of a link.
+func TestLinkOfAnotherPairIsKept(t *testing.T) {
+	r, _, _ := startRelay(t)
+	ip, moved := netip.MustParseAddr("203.0.113.9"), netip.MustParseAddr("198.51.100.4")
+	require.True(t, r.admit(peer{"A&B", ip}, peer{"C", ip}))
+	running := r.links["#a&b&c"]
+	require.NotNil(t, running)
+	require.False(t, r.admit(peer{"A", ip}, peer{"B&C", ip}))
+	require.Same(t, running, r.links["#a&b&c"])
+
+	require.True(t, r.admit(peer{"a&b", moved}, peer{"C", ip}), "a rematch from another address")
+	r.links["#a&b&c"].expires = time.Now().Add(-time.Second)
+	r.links["%a&b&c"].expires = time.Now().Add(-time.Second)
+	require.True(t, r.admit(peer{"A", ip}, peer{"B&C", ip}), "the first match is over")
 }
 
 func TestSettingsNameThePeerService(t *testing.T) {

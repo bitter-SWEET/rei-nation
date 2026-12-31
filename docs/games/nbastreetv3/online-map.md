@@ -200,7 +200,7 @@ adapter stores the `cbal` lines and returns them unchanged. Each upload may hold
 | Lobby hello | Sends `addr` with `ADDR` and `PORT` (`0x4d8360`), then `skey` with `SKEY` (`0x4d83a0`). | Read |
 | Config | After `skey`, sends `news NAME=7` (`0x4d83e8`). The reply subtag must be `new7`. Its body (up to 0x804 bytes) is cached as the `conf` record (`0x4d6d98`), and the lobby only reaches the `conn` state afterwards. | Read |
 | Account | `auth` with `NAME`, `PASS`, `MID`, `MAC`, `TOS` (`0x4dcd4c`–`0x4dcddc`). Reads `CDEV` and `PROMO_TEXT` from `conf` there. `acct` with `NAME`, `PASS`, `MAIL`, `BORN`, `GEND`, `SPAM`, `ALTS`, `MID`, `MAC`. | Live |
-| Persona | `cper`, `dper`, `pers` with `PERS`, plus `PERSONAS` and `CPAT` from the account reply. | Read |
+| Persona | `cper`, `dper`, `pers` with `PERS`, plus `PERSONAS` and `CPAT` from the account reply. The disc keeps the first four names of `PERSONAS`, up to 31 characters each. It ends the list at a closing quote and splits it at commas before it decodes `%xx` (`0x4e3390`), so the adapter sends commas, quotes, spaces and percent signs as `%xx`. In names it sends, the disc escapes `=`, `:`, `"`, `%` and `^` the same way (`0x4e25b8`). | Read |
 | Keepalive | `~png` on the lobby socket. | Read |
 
 ### `news NAME=7` config keys
@@ -317,8 +317,11 @@ Everyone else asks ProtoMangle on TCP 21002, where the adapter answers:
 
 `auto` relays every match that reaches ProtoMangle, because two PCSX2 copies in Sockets
 mode share one address and both report `192.0.2.100`, and because a failed direct attempt
-ends the match. When no links are free, the adapter answers `gsta` with `gstafull` and the game
-stays in the lobby. What the disc shows for that is not known. A link belongs to the two addresses signed in at `gsta` and to a random probe
+ends the match. The adapter answers `gsta` with `gstafull` and the game stays in the lobby when
+no links are free, when a running match has the same `sessionID` (names from other titles can
+contain `&`), or when the game has more than two players, because each console sends to every
+partner from one port. The disc sets `MINSIZE` and `MAXSIZE` to 2 (`0x2e1d3c`, `0x2e3ddc`, `0x2e3ea0`),
+and every game requested in PCSX2 had both. What it shows for `gstafull` is not known. A link belongs to the two addresses signed in at `gsta` and to a random probe
 tag, and ends after 5 minutes without packets. Another endpoint at the same address can take
 a player's place only after 30 seconds without packets from that player. When a player starts
 another match from the same endpoint, the newer match takes it and late probes of the older one are
@@ -356,7 +359,7 @@ seconds after the lobby sign-in both sent `AUTH` with their old key and Messenge
 | `RADM`, `RRSP`, `RDEM`, `RDEL` | Ask, answer (`ANSW` is `Y`, `N` or `B` for block), take back and remove. The other player gets `RNOT`. |
 | `RADD`, `RDEL` with `LIST=I` | Block and unblock. |
 | `PADD`, `PDEL` | Watch an opponent who is not a friend. The reply body must be empty (`0x4f3a60`). |
-| `SEND`, `BRDC` | Message to one or several players, received as `RECV`. Messages for offline players wait in the database. |
+| `SEND`, `BRDC` | Message to one or several players, received as `RECV`. Messages for offline players wait in the database. The disc separates recipients with commas, which TSFP also allows in a name. When all of `USER` names one player, only that player gets the message, even if the sender meant several. |
 | `GINV`, `GRSP`, `GRVK` | Invite, answer and take back. The other player gets `GNOT` with `TYPE` `I` or `R` (sender in `HOST`), `A` or `D` (sender in `USER`). |
 | `EPGT`, `EPST` | Mail forwarding, which the adapter reports as off and refuses. |
 

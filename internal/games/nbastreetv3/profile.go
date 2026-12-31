@@ -98,7 +98,7 @@ func (l *lobby) setPersonaText(ctx context.Context, persona int64, key, text str
 // profile answers gpro. The lobby-entry handler (0x2e5380) reads STAT, the
 // baller lines and TEAMS, and asks for a new baller when none come back.
 func (l *lobby) profile(ctx context.Context, p *player, field string) {
-	name := nameValue(field)
+	name := personaValue(field)
 	l.mu.Lock()
 	if name == "" {
 		name = p.persona
@@ -219,7 +219,7 @@ func (l *lobby) loadCourt(ctx context.Context, p *player, name string) {
 	l.mu.Lock()
 	signedIn := l.isOnline(p)
 	id := p.personaID
-	if owner := l.online[strings.ToLower(nameValue(name))]; owner != nil {
+	if owner := l.online[strings.ToLower(personaValue(name))]; owner != nil {
 		id = owner.personaID
 	} else if name != "" {
 		id = 0

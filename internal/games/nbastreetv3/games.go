@@ -464,7 +464,7 @@ func (l *lobby) startGame(p *player) {
 			peers[i] = peer{m.p.persona, m.p.client.Addr()}
 		}
 		if !l.peers.admit(peers...) {
-			p.client.Log().Warn("game not started", "gid", g.id, "reason", "no free peer links")
+			p.client.Log().Warn("game not started", "gid", g.id, "reason", "refused by the relay")
 			p.client.Send(aries.Reply("gstafull", nil))
 			return
 		}

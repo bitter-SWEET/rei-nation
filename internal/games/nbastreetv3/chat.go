@@ -44,7 +44,7 @@ func formatFlags(v uint32) string {
 // message answers mesg. PRIV sends to one persona, otherwise to the sender's room.
 // Recipients get +msg with N (sender), T (text) and F (flags), read at 0x2d8c14.
 func (l *lobby) message(ctx context.Context, p *player, f map[string]string) {
-	blocked := l.messageBlocked(ctx, p, nameValue(f["PRIV"]))
+	blocked := l.messageBlocked(ctx, p, personaValue(f["PRIV"]))
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	text := f["TEXT"]
@@ -53,7 +53,7 @@ func (l *lobby) message(ctx context.Context, p *player, f map[string]string) {
 		return
 	}
 	flags := parseFlags(f["ATTR"])
-	if target := nameValue(f["PRIV"]); target != "" {
+	if target := personaValue(f["PRIV"]); target != "" {
 		to := l.online[strings.ToLower(target)]
 		if blocked && flags&flagCommand != 0 && strings.Contains(text, "challenge") {
 			// The disc shows "<name> has ignored your challenge request." (0x2d99c0).

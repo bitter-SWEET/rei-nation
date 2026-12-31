@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -319,7 +320,7 @@ func TestAccountPersonaAndLobbyEntry(t *testing.T) {
 	c.send("cper", map[string]string{"PERS": "Big Man"})
 	c.expect("cper", nil)
 	c.send("auth", map[string]string{"NAME": "hooper", "PASS": testPassword})
-	c.expect("auth", map[string]string{"PERSONAS": "\"Big Man\""})
+	c.expect("auth", map[string]string{"PERSONAS": "Big%20Man"})
 
 	c.send("pers", map[string]string{"PERS": "\"Big Man\""})
 	pers := c.expect("pers", map[string]string{"PERS": "Big Man", "IDLE": "100000"})
@@ -372,6 +373,42 @@ func TestSharedPersona(t *testing.T) {
 	}
 	for _, name := range []string{"", " ", " Ace", "Ace ", "a/b", "a@b", "a\nb", "\u00e9", strings.Repeat("a", 33)} {
 		require.False(t, sharedPersona(name), "%q", name)
+	}
+}
+
+// discList reads a list as the disc does: a leading quote ends it at the next one, commas
+// split it, and %xx is decoded last (0x4e3390).
+func discList(t *testing.T, list string) (names []string) {
+	t.Helper()
+	if quoted, ok := strings.CutPrefix(list, `"`); ok {
+		list, _, _ = strings.Cut(quoted, `"`)
+	}
+	for part := range strings.SplitSeq(list, ",") {
+		name, err := url.PathUnescape(part)
+		require.NoError(t, err)
+		names = append(names, name)
+	}
+	return names
+}
+
+// Other titles allow names that would break the persona list.
+func TestPersonaListKeepsNamesWhole(t *testing.T) {
+	addr, l := startLobbyRuntime(t)
+	signIn(t, addr, "hooper", "Zed")
+	names := []string{`"Q"`, "-=[Ace]=-", "50%25", "A", "A,B", "B", "Big Man", "Zed"}
+	for _, name := range names[:len(names)-1] {
+		require.NoError(t, l.env.Store.CreatePersona(context.Background(), 1, name))
+	}
+	c := dial(t, addr)
+	c.send("auth", map[string]string{"NAME": "hooper", "PASS": testPassword})
+	require.Equal(t, names, discList(t, c.expect("auth", nil).Fields()["PERSONAS"]))
+	// The disc writes these characters as %xx, and quotes a name with a space (0x4e25b8).
+	for sent, name := range map[string]string{"A,B": "A,B", "-%3d[Ace]%3d-": "-=[Ace]=-", "50%2525": "50%25", "%22Q%22": `"Q"`, `"Big Man"`: "Big Man"} {
+		c = dial(t, addr)
+		c.send("auth", map[string]string{"NAME": "hooper", "PASS": testPassword})
+		c.expect("auth", nil)
+		c.send("pers", map[string]string{"PERS": sent})
+		c.expect("pers", map[string]string{"PERS": name})
 	}
 }
 

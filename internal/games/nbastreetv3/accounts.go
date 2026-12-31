@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -34,6 +35,19 @@ func sharedPersona(name string) bool {
 func nameValue(s string) string {
 	return strings.TrimSpace(strings.Trim(s, "\""))
 }
+
+// personaValue is nameValue for a persona, in which the disc sends characters such as = and : as %xx (0x4e25b8).
+func personaValue(s string) string {
+	s = nameValue(s)
+	if plain, err := url.PathUnescape(s); err == nil && sharedPersona(plain) {
+		return plain
+	}
+	return s
+}
+
+// personaEscape keeps a name in one piece in PERSONAS. The disc ends the list at a closing
+// quote and splits it at commas before it decodes %xx (0x4e3390).
+var personaEscape = strings.NewReplacer("%", "%25", ",", "%2c", `"`, "%22", " ", "%20")
 
 func wireText(s string, maxLen int) bool {
 	return len(s) <= maxLen && !strings.ContainsAny(s, "\x00\r\n\t")
@@ -122,11 +136,7 @@ func (l *lobby) authenticate(ctx context.Context, p *player, f map[string]string
 	p.account = a
 	names := make([]string, 0, len(personas))
 	for _, persona := range personas {
-		n := persona.Name
-		if strings.Contains(n, " ") {
-			n = "\"" + n + "\""
-		}
-		names = append(names, n)
+		names = append(names, personaEscape.Replace(persona.Name))
 	}
 	p.client.Send(aries.Reply("auth", map[string]string{
 		"NAME": a.Name, "ADDR": p.client.Addr().String(), "PERSONAS": strings.Join(names, ","),
@@ -161,7 +171,7 @@ func (l *lobby) deletePersona(ctx context.Context, p *player, field string) {
 		p.client.Send(aries.Reply("dpermaut", nil))
 		return
 	}
-	name := nameValue(field)
+	name := personaValue(field)
 	if !sharedPersona(name) {
 		p.client.Send(aries.Reply("dperiper", nil))
 		return
@@ -200,7 +210,7 @@ func (l *lobby) selectPersona(ctx context.Context, p *player, field string) {
 		p.client.Send(aries.Reply("persmaut", nil))
 		return
 	}
-	name := nameValue(field)
+	name := personaValue(field)
 	if name == "" {
 		name = p.lastMade
 	}

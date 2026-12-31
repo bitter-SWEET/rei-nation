@@ -419,7 +419,7 @@ func (m *messenger) roster(ctx context.Context, user *friendClient, f, reply map
 
 // search answers USCH with one USER per match (0x4f1b50).
 func (m *messenger) search(ctx context.Context, user *friendClient, f, reply map[string]string) {
-	prefix := strings.TrimRight(nameValue(f["USER"]), "* ")
+	prefix := personaValue(strings.TrimRight(nameValue(f["USER"]), "* "))
 	var names []string
 	if personaPrefix(prefix) {
 		var err error
@@ -444,6 +444,7 @@ func personaPrefix(s string) bool {
 func (m *messenger) find(ctx context.Context, user *friendClient, field string) (string, bool) {
 	name, _, _ := strings.Cut(nameValue(field), "/")
 	name, _, _ = strings.Cut(name, "@")
+	name = personaValue(name)
 	if !sharedPersona(name) {
 		return "", false
 	}
@@ -598,6 +599,29 @@ func (m *messenger) notifyRefused(user *friendClient, names []string) {
 	}
 }
 
+// recipients splits USER at its commas, unless all of it names one persona: TSFP allows a
+// comma in a name. It reports false when the store could not tell.
+func (m *messenger) recipients(ctx context.Context, user *friendClient, field string) ([]string, bool) {
+	names := strings.Split(field, ",")
+	whole := nameValue(field)
+	if i := strings.IndexAny(whole, "/@"); i > strings.LastIndex(whole, ",") {
+		whole = whole[:i]
+	}
+	whole = personaValue(whole)
+	if len(names) == 1 || !sharedPersona(whole) {
+		return names, true
+	}
+	persona, found, err := m.store.PersonaByName(ctx, whole)
+	if err != nil {
+		m.failed("lookup", err)
+		return nil, false
+	}
+	if found && persona.Name != user.name {
+		return []string{field}, true
+	}
+	return names, true
+}
+
 // send stores a message for each recipient and delivers it to those online. It also returns
 // the recipients that a block keeps the message from.
 func (m *messenger) send(ctx context.Context, user *friendClient, f map[string]string) (code string, refused []string) {
@@ -605,8 +629,11 @@ func (m *messenger) send(ctx context.Context, user *friendClient, f map[string]s
 	if kind == "" {
 		kind = "C"
 	}
-	names := strings.Split(f["USER"], ",")
-	if body == "" || !wireText(body, maxMessage) || !wireText(kind, 8) || len(names) > maxRecipients {
+	if body == "" || !wireText(body, maxMessage) || !wireText(kind, 8) {
+		return "fail", nil
+	}
+	names, ok := m.recipients(ctx, user, f["USER"])
+	if !ok || len(names) > maxRecipients {
 		return "fail", nil
 	}
 	sent := 0

@@ -26,7 +26,7 @@ func (l *lobby) feedback(ctx context.Context, p *player, f map[string]string) {
 		return
 	}
 	defer p.client.Send(aries.Reply("rept", nil))
-	target, kind := nameValue(f["PERS"]), nameValue(f["TYPE"])
+	target, kind := personaValue(f["PERS"]), nameValue(f["TYPE"])
 	complaint, known := complaints[kind]
 	if !known || !sharedPersona(target) {
 		return
