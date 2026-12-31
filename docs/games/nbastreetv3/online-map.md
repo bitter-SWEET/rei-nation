@@ -203,6 +203,14 @@ adapter stores the `cbal` lines and returns them unchanged. Each upload may hold
 | Persona | `cper`, `dper`, `pers` with `PERS`, plus `PERSONAS` and `CPAT` from the account reply. The disc keeps the first four names of `PERSONAS`, up to 31 characters each. It ends the list at a closing quote and splits it at commas before it decodes `%xx` (`0x4e3390`), so the adapter sends commas, quotes, spaces and percent signs as `%xx`. In names it sends, the disc escapes `=`, `:`, `"`, `%` and `^` the same way (`0x4e25b8`). | Read |
 | Keepalive | `~png` on the lobby socket. | Read |
 
+Some names from other titles don't show correctly in a court. The disc passes the player list to its
+menu as `roomUser0=<name>&...` without escaping (`0x27ac78`, `0x3d13f0`). The menu then splits each
+pair at the last `=` and decodes `+` and `%xx` (`0x422f7c`, `0x422d68`). In PCSX2 the row and
+card of `-=[Ace]=-` were blank or kept the previous player's name. By the same code, a name with `&` is
+cut off there and `+` shows as a space. The adapter doesn't work around this: a name escaped twice
+would show, but would no longer match the one the disc looks up. Select Persona, the lobby and
+Messenger sign-in work with `-=[Ace]=-`, and `A,B` shows correctly in a court.
+
 ### `news NAME=7` config keys
 
 The game reads these keys from the cached `conf` body. The defaults come from the
